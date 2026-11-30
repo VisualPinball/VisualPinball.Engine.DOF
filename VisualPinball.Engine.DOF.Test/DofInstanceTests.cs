@@ -480,9 +480,10 @@ namespace VisualPinball.Engine.DOF.Test
 			var unit = Unit("ArtNetA");
 			var strip = Unit("ArtNetStrip");
 			strip.Ports = false;
-			// port 9 names an LED strip of 4 x 2 LEDs on a controller of its own, port 10 the equivalent itself, which no test lights
-			using var config = new TestConfig().GlobalConfig()
-				.Cabinet(8, new Dictionary<int, string> { [9] = "Matrix1", [10] = "LedWizEquivalent 1" }, TestConfig.LedStrip("Matrix1", strip, 4, 2), unit, strip);
+			// Port 9 names an LED strip of 4 x 2 LEDs on a controller of its own, port 10 the equivalent itself, which no test
+			// lights. Entries numbered 0, as one without a number is, and -1 are no ports, though they name the strip and an output.
+			var ports = new Dictionary<int, string> { [9] = "Matrix1", [10] = "LedWizEquivalent 1", [0] = "Matrix1", [-1] = "ArtNetA.03" };
+			using var config = new TestConfig().GlobalConfig().Cabinet(8, ports, TestConfig.LedStrip("Matrix1", strip, 4, 2), unit, strip);
 			using var dof = DofInstance.Create(config.Root);
 			// as the port test runs DOF: dark, without connect tests and without a table
 			dof.SetOutputGate(false);
@@ -521,8 +522,55 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(dof.TestToy(1, 99, 255, out _), Is.EqualTo(DofStatus.InvalidArgument), "unknown port");
 			Assert.That(dof.TestToy(2, 9, 255, out _), Is.EqualTo(DofStatus.InvalidArgument), "unknown device");
 			Assert.That(dof.TestOutput(1, 9, 255), Is.EqualTo(DofStatus.InvalidArgument), "the output test doesn't set a toy");
+			Assert.That(dof.TestToy(1, 0, 255, out toy), Is.EqualTo(DofStatus.InvalidArgument), "port 0");
+			Assert.That(toy.Name, Is.Null);
+			Assert.That(dof.TestOutput(1, 0, 255), Is.EqualTo(DofStatus.InvalidArgument), "port 0 of the output test");
+			Assert.That(dof.TestOutput(1, -1, 255), Is.EqualTo(DofStatus.InvalidArgument), "a negative port of the output test");
+			Assert.That(dof.Describe().Devices.Single().Count, Is.EqualTo(10), "the description starts at port 1");
 			dof.Finish();
 			Assert.That(dof.TestToy(1, 9, 255, out _), Is.EqualTo(DofStatus.InvalidState), "after finish");
+		}
+
+		[Test]
+		public void PortTestKeepsTheStripsFadingCurve()
+		{
+			// An inverted curve is for LEDs that light at low values: the dim white of the test is 191 there, and off is 255.
+			var strip = Unit("ArtNetStrip");
+			strip.Ports = false;
+			using var config = new TestConfig().GlobalConfig()
+				.Cabinet(8, new Dictionary<int, string> { [1] = "Matrix1" }, TestConfig.LedStrip("Matrix1", strip, 2, 1, "InvertedLinear"), strip);
+			using var dof = DofInstance.Create(config.Root);
+			dof.SetOutputGate(false);
+			dof.SetConnectTests(false);
+			dof.Init(null, null);
+			Assert.That(dof.TestToy(1, 1, 255, out _), Is.EqualTo(DofStatus.Ok));
+			var opening = _capture.Mark(strip.Universe);
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var lit = ExpectIndex(strip.Universe, f => f.Take(6).All(v => v == 191), "the strip's dim white through the inverted curve", opening);
+
+			WaitSettled(dof, dof.SetOutputGate(false));
+			Assert.That(dof.TestToy(1, 1, 0, out _), Is.EqualTo(DofStatus.Ok));
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var cleared = _capture.Mark(strip.Universe);
+			ExpectFrameAfter(strip.Universe, Math.Max(cleared, lit + 1), "a frame of the strip after it was cleared");
+			Assert.That(FramesBetween(strip.Universe, cleared).All(f => f.Take(6).All(v => v == 255)), Is.True, "cleared, the strip sends the curve's off");
+			dof.Finish();
+		}
+
+		[Test]
+		public void ToyTestRefusesAGame()
+		{
+			// A table's effects could use the test's layer: a game instance takes no toy test.
+			var unit = Unit("ArtNetA");
+			var strip = Unit("ArtNetStrip");
+			strip.Ports = false;
+			using var config = new TestConfig().GlobalConfig()
+				.Cabinet(8, new Dictionary<int, string> { [9] = "Matrix1" }, TestConfig.LedStrip("Matrix1", strip, 4, 2), unit, strip).Ini(1, "vpetest,S1");
+			using var dof = Start(config);
+			Assert.That(dof.Describe().Devices.Single().KindOf(9), Is.EqualTo(DofPortKind.Toy));
+			Assert.That(dof.TestToy(1, 9, 255, out var toy), Is.EqualTo(DofStatus.InvalidState));
+			Assert.That(toy.Name, Is.Null);
+			dof.Finish();
 		}
 
 		[Test]

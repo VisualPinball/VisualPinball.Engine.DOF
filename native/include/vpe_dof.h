@@ -148,17 +148,21 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_gate_pending(vpe_dof* dof, int64_t gene
 
 /// Sets one port of an ini device (the N of directoutputconfigN.ini; 1 for directoutputconfig.ini) to a value, as the
 /// port test does. Runs on DOF's main thread and goes through the output gate. VPE_DOF_INVALID_ARGUMENT if the device
-/// or port does not exist, or the port names a toy (an LED strip or matrix) instead of a controller output: see
+/// or port (from 1) does not exist, or the port names a toy (an LED strip or matrix) instead of a controller output: see
 /// vpe_dof_test_toy.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t device, int32_t port, int32_t value);
 
 /// Lights the toy a port of an ini device names instead of a controller output, such as an LED strip, as the port test
 /// does: `value` (0 to 255) on a layer of its own above the layers of effects, and 0 clears it. A matrix toy, such as an
 /// LED strip, gets white at a quarter of `value` on every LED, so a whole strip does not overload its supply; an RGB toy
-/// gets white at `value` and a toy with one output `value`. Runs on DOF's main thread, whose cabinet update sends it, and
-/// goes through the output gate. `toy`, if given, gets "<type>|<name>" of the toy the port names, as vpe_dof_describe
-/// lists it, and is empty for another port. VPE_DOF_INVALID_ARGUMENT if the device or port does not exist or the port
-/// names no toy; VPE_DOF_NOT_SUPPORTED for a toy the test can't light, such as a LedWiz equivalent.
+/// gets white at `value` and a toy with one output `value`. The strip's fading curve maps it as it maps what effects set:
+/// an inverted curve, for LEDs that light at low values, sends 191 for it and 255 for off. Runs on DOF's main thread,
+/// whose cabinet update sends it, and goes through the output gate. Only for an instance initialized without a table
+/// and ROM, as the port test runs it: a table's effects could use the test's layer. `toy`, if given, gets
+/// "<type>|<name>" of the toy the port names, as vpe_dof_describe lists it, and is empty for another port.
+/// VPE_DOF_INVALID_ARGUMENT if the device or port (from 1) does not exist or the port names no toy;
+/// VPE_DOF_NOT_SUPPORTED for a toy the test can't light, such as a LedWiz equivalent; VPE_DOF_INVALID_STATE before
+/// init, after finish, or with a table.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, int32_t port, int32_t value, char* toy, int32_t toy_size);
 
 /// Routes the ports of an ini device (the N of directoutputconfigN.ini) to other outputs of its LedWiz equivalent, for

@@ -441,8 +441,8 @@ namespace VisualPinball.Engine.DOF
 		/// value, through the output gate.
 		/// </summary>
 		/// <returns>
-		/// <see cref="DofStatus.InvalidArgument"/> if the device or port does not exist or the port names a toy instead of
-		/// a controller output (<see cref="TestToy"/> lights that); <see cref="DofStatus.InvalidState"/> before init or after
+		/// <see cref="DofStatus.InvalidArgument"/> if the device or port (from 1) does not exist or the port names a toy
+		/// instead of a controller output (<see cref="TestToy"/> lights that); <see cref="DofStatus.InvalidState"/> before init or after
 		/// finish.
 		/// </returns>
 		public DofStatus TestOutput(int device, int port, int value)
@@ -459,13 +459,18 @@ namespace VisualPinball.Engine.DOF
 		/// Lights the toy a port of an ini device names instead of a controller output, such as an LED strip, through the
 		/// output gate: <paramref name="value"/> (0 to 255) on a layer of its own above the effects' layers, and 0 clears it.
 		/// An LED strip or another matrix gets white at a quarter of the value on every LED, so a whole strip doesn't
-		/// overload its supply; an RGB toy gets white at the value, and a toy with one output the value.
+		/// overload its supply; an RGB toy gets white at the value, and a toy with one output the value. The strip's fading
+		/// curve maps it as it maps what effects set: an inverted one sends 191 for it and 255 for off.
 		/// </summary>
+		/// <remarks>
+		/// Only for an instance initialized without a table and ROM, as the port test runs DOF: a table's effects could use
+		/// the test's layer, which clearing it would wipe.
+		/// </remarks>
 		/// <param name="toy">The toy the port names, as <see cref="Describe"/> lists it; default if it names none.</param>
 		/// <returns>
-		/// <see cref="DofStatus.InvalidArgument"/> if the device or port does not exist or the port names no toy;
+		/// <see cref="DofStatus.InvalidArgument"/> if the device or port (from 1) does not exist or the port names no toy;
 		/// <see cref="DofStatus.NotSupported"/> for a toy a test can't light; <see cref="DofStatus.InvalidState"/> before
-		/// init or after finish.
+		/// init, after finish, or on an instance initialized with a table or ROM.
 		/// </returns>
 		public DofStatus TestToy(int device, int port, int value, out DofToy toy)
 		{

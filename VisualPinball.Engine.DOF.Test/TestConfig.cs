@@ -109,9 +109,11 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		/// <summary>An LED strip of a cabinet, in RGB order, whose LEDs are the first channels of an Art-Net controller.</summary>
-		public static string LedStrip(string name, ArtNetUnit unit, int width, int height)
+		/// <param name="fadingCurve">Its fading curve, such as InvertedLinear; libdof's default (Linear) if null.</param>
+		public static string LedStrip(string name, ArtNetUnit unit, int width, int height, string fadingCurve = null)
 			=> $"    <LedStrip><Name>{name}</Name><Width>{width}</Width><Height>{height}</Height><FirstLedNumber>1</FirstLedNumber>"
-				+ $"<ColorOrder>RGB</ColorOrder><OutputControllerName>{unit.Name}</OutputControllerName></LedStrip>";
+				+ $"<ColorOrder>RGB</ColorOrder><OutputControllerName>{unit.Name}</OutputControllerName>"
+				+ (fadingCurve == null ? "" : $"<FadingCurveName>{fadingCurve}</FadingCurveName>") + "</LedStrip>";
 
 		/// <summary>An ini file (directoutputconfig.ini for device 1, directoutputconfigN.ini otherwise) with table rows.</summary>
 		public TestConfig Ini(int device, params string[] rows) => Write(device == 1 ? "directoutputconfig.ini" : $"directoutputconfig{device}.ini", IniText(rows));

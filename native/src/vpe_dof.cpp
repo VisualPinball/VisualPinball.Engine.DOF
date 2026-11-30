@@ -80,6 +80,8 @@ struct vpe_dof
 	std::string basePath;
 	// The host's routing of ini device ports (vpe_dof_set_output_map), applied when init sets up the cabinet.
 	std::map<int32_t, std::vector<int32_t>> outputMaps;
+	// Whether init was given a table or ROM, whose effects can use any layer of a toy (vpe_dof_test_toy).
+	bool hasTable = false;
 	std::atomic<State> state { State::Created };
 	std::mutex lifecycle;
 };
@@ -463,6 +465,7 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_init(vpe_dof* dof, const char* table_fi
 			// Before the table config makes its toys from the cabinet's outputs, and only once the cabinet is set up.
 			const auto maps = dof->outputMaps;
 			dof->pinball->SetCabinetReady([maps](DOF::Cabinet* cabinet) { ApplyOutputMaps(maps, cabinet); });
+			dof->hasTable = (table_file && *table_file) || (rom_name && *rom_name);
 			dof->pinball->Setup(globalConfig, table_file ? table_file : "", rom_name ? rom_name : "");
 			dof->pinball->Init();
 			dof->state = State::Running;
@@ -727,6 +730,9 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 {
 	if (!IsRunning(dof))
 		return VPE_DOF_INVALID_STATE;
+	// as vpe_dof_describe: a cabinet entry without a number has port 0, which is no port
+	if (port < 1)
+		return VPE_DOF_INVALID_ARGUMENT;
 	try
 	{
 		DOF::Cabinet* cabinet = dof->pinball->GetCabinet();
@@ -758,8 +764,13 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, int32_t port, int32_t value, char* toy, int32_t toy_size)
 {
 	WriteError(toy, toy_size, "");
-	if (!IsRunning(dof))
+	// Only without a table: an effect could use the test's layer, which clearing would wipe. Set before the state
+	// changed to running, so it is read after that.
+	if (!IsRunning(dof) || dof->hasTable)
 		return VPE_DOF_INVALID_STATE;
+	// as vpe_dof_describe: a cabinet entry without a number has port 0, which is no port
+	if (port < 1)
+		return VPE_DOF_INVALID_ARGUMENT;
 	try
 	{
 		DOF::Cabinet* cabinet = dof->pinball->GetCabinet();
