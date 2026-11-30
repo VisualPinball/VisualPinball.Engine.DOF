@@ -67,7 +67,11 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return index >= 0 ? index + 1 : Nothing;
 		}
 
-		/// <summary>The highest output a port of the device is moved to; 0 without a map.</summary>
+		/// <summary>
+		/// The highest output a port of the device is moved to or from; 0 without a map. A port moved off its output came from
+		/// an output the board shows, which stays shown when nothing drives it any more; not a port of a toy the user added
+		/// (<see cref="DofToyNames.FirstPort"/>), past every board's.
+		/// </summary>
 		public int Extent(int device)
 		{
 			if (!_maps.TryGetValue(device, out var map)) {
@@ -77,6 +81,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 			for (var i = 0; i < map.Length; i++) {
 				if (map[i] != i + 1) {
 					extent = Math.Max(extent, map[i]);
+					if (i + 1 < DofToyNames.FirstPort) {
+						extent = Math.Max(extent, i + 1);
+					}
 				}
 			}
 			return extent;
