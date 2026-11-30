@@ -300,6 +300,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// Where the rows libdof reads are in the text, those of the first <c>[Config DOF]</c> section or else of the first
 		/// <c>[Config outs]</c> one, and the lines of the variable sections; as <see cref="DofIniFile"/> reads them.
 		/// </summary>
+		private static readonly char[] LineEnds = { '\r', '\n' };
+
 		private static (List<(int Start, int Length)> Rows, List<string> Variables, List<string> TableVariables) Scan(string text)
 		{
 			List<(int, int)> dof = null, outs = null, rows = null;
@@ -308,12 +310,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 			string section = null;
 			var position = 0;
 			while (position < text.Length) {
-				var end = text.IndexOf('\n', position);
-				var next = end < 0 ? text.Length : end + 1;
+				// a line ends as libdof's reader ends it: at \r\n, \n or \r alone
+				var end = text.IndexOfAny(LineEnds, position);
+				var next = end < 0 ? text.Length : end + (text[end] == '\r' && end + 1 < text.Length && text[end + 1] == '\n' ? 2 : 1);
 				var length = (end < 0 ? text.Length : end) - position;
-				if (length > 0 && text[position + length - 1] == '\r') {
-					length--;
-				}
 				var raw = text.Substring(position, length);
 				var line = raw.Trim();
 				var start = position;
