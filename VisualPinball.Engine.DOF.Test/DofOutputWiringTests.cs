@@ -95,13 +95,13 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(wiring.OutputOf(1, 3), Is.EqualTo(DofOutputWiring.Nothing));
 			Assert.That(wiring.PortOn(1, 3), Is.EqualTo(DofOutputWiring.Nothing));
 			Assert.That(wiring.PortOn(1, 4), Is.EqualTo(4), "past the map, every port drives its own");
-			Assert.That(wiring.Extent(1), Is.Zero, "no port is moved onto another output");
+			Assert.That(wiring.Extent(1), Is.EqualTo(3), "the output stays on the board, to be given a toy again");
 
 			// swapping an output nothing drives leaves the other one driven by nothing
 			wiring = wiring.Swap(1, 3, 7, 1);
 			Assert.That(wiring.OutputOf(1, 7), Is.EqualTo(3));
 			Assert.That(wiring.PortOn(1, 7), Is.EqualTo(DofOutputWiring.Nothing));
-			Assert.That(wiring.Extent(1), Is.EqualTo(3));
+			Assert.That(wiring.Extent(1), Is.EqualTo(7));
 		}
 
 		[Test]
@@ -130,7 +130,7 @@ namespace VisualPinball.Engine.DOF.Test
 			wiring = DofOutputWiring.None.Assign(1, new[] { 40 }, 2, true);
 			Assert.That(wiring.OutputOf(1, 40), Is.EqualTo(2));
 			Assert.That(wiring.OutputOf(1, 2), Is.EqualTo(DofOutputWiring.Nothing));
-			Assert.That(wiring.Extent(1), Is.EqualTo(2), "the ports in between keep their own and stretch no board");
+			Assert.That(wiring.Extent(1), Is.EqualTo(40), "the ports in between keep their own; the output the port left stays on the board");
 			Assert.That(wiring.PortOn(1, 33), Is.EqualTo(33));
 			Assert.Throws<ArgumentOutOfRangeException>(() => wiring.Assign(1, new[] { 2, 2 }, 1), "a port twice");
 		}
@@ -158,6 +158,24 @@ namespace VisualPinball.Engine.DOF.Test
 			loaded.With(1, 40, " ").With(2, 33, "").Save(_root);
 			Assert.That(File.Exists(Path.Combine(_root, DofToyNames.FileName)), Is.False, "no file without a name");
 			Assert.That(DofToyNames.Clean(new string('x', 100)).Length, Is.EqualTo(DofToyNames.MaxLength));
+
+			// cut before a character of two UTF-16 units, not inside it, so the name saved is the name shown
+			var target = new string('x', DofToyNames.MaxLength - 1) + char.ConvertFromUtf32(0x1F3AF);
+			Assert.That(DofToyNames.Clean(target), Is.EqualTo(new string('x', DofToyNames.MaxLength - 1)));
+			DofToyNames.None.With(1, 40, target).Save(_root);
+			Assert.That(DofToyNames.Load(_root).NameOf(1, 40), Is.EqualTo(DofToyNames.None.With(1, 40, target).NameOf(1, 40)));
+		}
+
+		[Test]
+		public void KeepsAnOutputNothingDrivesOnTheBoard()
+		{
+			// swapped, then the output the port moved to cleared: that output stays on the board to be given a toy again
+			var wiring = DofOutputWiring.None.Swap(17, 2, 60, 1).Remove(17, new[] { 2 });
+			Assert.That(wiring.PortOn(17, 60), Is.EqualTo(DofOutputWiring.Nothing));
+			Assert.That(wiring.Extent(17), Is.EqualTo(60));
+			// a toy the user added is on a port far past the board's: only the output it is on counts
+			var added = DofOutputWiring.None.Assign(17, new[] { DofToyNames.FirstPort }, 5, true);
+			Assert.That(added.Extent(17), Is.EqualTo(5));
 		}
 	}
 }

@@ -1030,9 +1030,13 @@ namespace VisualPinball.Engine.DOF.Player
 				if (toy == 0 || !told.Add(toy)) {
 					continue;
 				}
-				var now = after.OutputOf(device, port);
+				// all of the toy's ports: one of an RGB toy may be driven where the others aren't
+				var now = ports.PortsOf(toy).Select(p => after.OutputOf(device, p)).ToList();
+				var driven = now.Where(o => o != DofOutputWiring.Nothing).ToList();
 				var name = ports.At(toy).Name;
-				text.Append(now == DofOutputWiring.Nothing ? $" {Toy(name)} is on no output now." : $" {Toy(name)} moved to output {now}.");
+				text.Append(driven.Count == 0 ? $" {Toy(name)} is on no output now."
+					: driven.Count == now.Count && now.Select((o, i) => o - i).Distinct().Count() == 1 ? $" {Toy(name)} moved to output {now[0]}."
+					: $" {Toy(name)} is on output{(driven.Count > 1 ? "s" : "")} {string.Join(", ", driven)} now.");
 			}
 			return text.ToString();
 		}

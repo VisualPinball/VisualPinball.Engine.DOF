@@ -50,7 +50,19 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public static string Clean(string name)
 		{
 			var text = new string((name ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
-			return text.Length > MaxLength ? text.Substring(0, MaxLength).TrimEnd() : text;
+			return Truncate(text, MaxLength);
+		}
+
+		/// <summary>The text cut to a length, never inside a surrogate pair, without the spaces it then ends with.</summary>
+		internal static string Truncate(string text, int length)
+		{
+			if (text.Length <= length) {
+				return text;
+			}
+			if (length > 0 && char.IsHighSurrogate(text[length - 1])) {
+				length--;
+			}
+			return text.Substring(0, length).TrimEnd();
 		}
 
 		/// <summary>The names with a port of a device named, or its name removed for an empty one.</summary>
