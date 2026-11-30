@@ -418,6 +418,7 @@ namespace VisualPinball.Engine.DOF.Player
 				// The settings page changes the rows of the ROM it finds without a running game. The game may play a compatible
 				// ROM, or have a name for DOF, with rows of their own: on a port where the user's trigger of those doesn't apply,
 				// the page's does, where it applies on the page.
+				var problems = new List<string>();
 				var (pageRom, _) = DofGameSetup.ResolveRom(game.Settings.String("Rom", DofGameSetup.Auto), game.Identity, null, null, catalog);
 				foreach (var pageRow in pageRom != null ? catalog.Match(pageRom) : Array.Empty<DofRomRow>()) {
 					var device = catalog.Devices.FirstOrDefault(d => d.Number == pageRow.Device);
@@ -431,15 +432,18 @@ namespace VisualPinball.Engine.DOF.Player
 						var rgb = DofGameConfig.RgbStarts(device);
 						foreach (var (port, setting) in triggers.Of(pageRow.Rom, pageRow.Device)) {
 							var mine = triggers.SettingOf(row.Rom, row.Device, port);
-							if (own == null || page == null || mine != null && DofGameConfig.Change(own, rgb, port, mine, out _) != null
-								|| DofGameConfig.Change(page, rgb, port, setting, out _) == null) {
+							if (own == null || page == null || mine != null && DofGameConfig.Change(own, rgb, port, mine, out _) != null) {
+								continue;
+							}
+							// the page shows it doesn't fit; the log says so too, as it does for one of the running rows
+							if (DofGameConfig.Change(page, rgb, port, setting, out var problem) == null) {
+								problems.Add($"Device {pageRow.Device}, port {port}: {problem}");
 								continue;
 							}
 							triggers = triggers.With(row.Rom, row.Device, port, setting);
 						}
 					}
 				}
-				var problems = new List<string>();
 				var basePath = DofGameConfig.Build(revision, catalog, root, rows, triggers, problems);
 				foreach (var problem in problems) {
 					_application.Logger.Warn("A trigger you changed for this game is not applied: " + problem);
