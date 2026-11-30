@@ -979,9 +979,12 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, "Unknown DOF outputs.");
 				}
 				try {
-					return PulsePort(output, leases, cancellation);
+					var result = PulsePort(output, leases, cancellation);
+					// what the test said, for a report; device:port, as the page names the output
+					Logger.Info($"[DOF] Test of {output}: {result.Message}");
+					return result;
 				} catch (DofException e) {
-					Logger.Warn(e, "[DOF] Testing output " + output + " failed.");
+					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
 					return new PluginActionResult(false, e.Message);
 				}
 			}, cancellation);
@@ -1315,6 +1318,14 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		private PluginActionResult RunAction(string action, PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
+		{
+			var result = RunActionUnlogged(action, request, leases, cancellation);
+			// what the page said, for a report: an action that changes nothing writes nothing else
+			Logger.Info($"[DOF] {action}: {(result.Success ? "" : "refused: ")}{result.Message}");
+			return result;
+		}
+
+		private PluginActionResult RunActionUnlogged(string action, PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
 		{
 			try {
 				switch (action) {
