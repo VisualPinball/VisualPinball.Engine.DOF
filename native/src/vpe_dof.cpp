@@ -316,9 +316,10 @@ void ApplyOutputMaps(const std::map<int32_t, std::vector<int32_t>>& maps, DOF::C
 		{
 			const int port = static_cast<int>(i) + 1;
 			const int target = map->second[i];
-			if (target <= 0 || target == port)
+			if (target == 0 || target == port)
 				continue;
-			auto name = names.find(target);
+			// a negative target drives nothing: the port loses its output's name
+			auto name = target > 0 ? names.find(target) : names.end();
 			const std::string targetName = name != names.end() ? name->second : std::string();
 			if (DOF::LedWizEquivalentOutput* output = outputs.FindByNumber(port))
 				output->SetOutputName(targetName);

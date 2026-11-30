@@ -97,13 +97,16 @@ namespace VisualPinball.Engine.DOF.Player
 		/// <summary>How long the controller units have to confirm that their outputs are off, once DOF has started.</summary>
 		internal static readonly TimeSpan DefaultConfirmTimeout = TimeSpan.FromSeconds(3);
 
-		/// <summary>An output to test: the device (N of directoutputconfigN.ini) and its port, from 1.</summary>
+		/// <summary>
+		/// An output to test: the device (N of directoutputconfigN.ini) and its port, from 1; or the number of an output nothing
+		/// drives, as a negative port.
+		/// </summary>
 		internal static bool TryParse(string id, out int device, out int port)
 		{
 			device = port = 0;
 			var separator = id?.IndexOf(':') ?? -1;
 			return separator > 0 && int.TryParse(id.Substring(0, separator), out device) && int.TryParse(id.Substring(separator + 1), out port)
-				&& device > 0 && port > 0;
+				&& device > 0 && port != 0;
 		}
 
 		internal static string Id(int device, int port) => device + ":" + port;
