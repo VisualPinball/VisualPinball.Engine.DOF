@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using VisualPinball.Engine.DOF.Session;
@@ -166,16 +167,19 @@ namespace VisualPinball.Engine.DOF.Player
 
 		#region Lifecycle
 
-		/// <summary>Starts DOF. Returns why it did not start (null when it runs) and a description of the cabinet it drives.</summary>
-		public async Task<(string Error, string Cabinet)> StartAsync()
+		/// <summary>
+		/// Starts DOF. Returns why it did not start (null when it runs), a description of the cabinet it drives, and the ini
+		/// devices it set up (null when unknown).
+		/// </summary>
+		public async Task<(string Error, string Cabinet, IReadOnlyList<DofDevicePorts> Devices)> StartAsync()
 		{
 			var result = await _session.StartAsync().ConfigureAwait(false);
 			if (!result.Started) {
-				return (result.Error ?? "DOF did not start.", null);
+				return (result.Error ?? "DOF did not start.", null, null);
 			}
 			var cabinet = result.Cabinet;
 			if (cabinet == null) {
-				return (null, null);
+				return (null, null, null);
 			}
 			var controllers = new string[cabinet.Controllers.Count];
 			for (var i = 0; i < controllers.Length; i++) {
@@ -183,7 +187,7 @@ namespace VisualPinball.Engine.DOF.Player
 				controllers[i] = $"{controller.Name} ({controller.Type}, {controller.Outputs} outputs)";
 			}
 			var summary = controllers.Length == 0 ? "no output controllers" : string.Join(", ", controllers);
-			return (null, cabinet.Toys.Count == 1 ? summary + ", 1 toy" : $"{summary}, {cabinet.Toys.Count} toys");
+			return (null, cabinet.Toys.Count == 1 ? summary + ", 1 toy" : $"{summary}, {cabinet.Toys.Count} toys", cabinet.Devices);
 		}
 
 		/// <summary>

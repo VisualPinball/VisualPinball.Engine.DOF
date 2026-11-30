@@ -63,6 +63,9 @@ namespace VisualPinball.Engine.DOF.Player
 		private string _romProblem;
 		private string _feed = "none";
 		private int _boundTriggers;
+		// the game's rows, whose ports are compared with the devices DOF sets up once it runs
+		private IReadOnlyList<DofRowSource> _rowSources = Array.Empty<DofRowSource>();
+		private bool _hasCabinet;
 
 		private bool _diagnostics;
 		private string _publishedState;
@@ -99,6 +102,8 @@ namespace VisualPinball.Engine.DOF.Player
 			_cabinet = null;
 			_ending = false;
 			_revision = _rom = _romProblem = null;
+			_rowSources = Array.Empty<DofRowSource>();
+			_hasCabinet = false;
 			_leaseKeys.Clear();
 			_feed = "none";
 			_boundTriggers = 0;
@@ -205,6 +210,17 @@ namespace VisualPinball.Engine.DOF.Player
 				if (_romProblem != null) {
 					_application.Logger.Warn(_romProblem);
 				}
+				_hasCabinet = catalog.HasCabinet;
+				_application.Logger.Info("DOF configuration: " + (catalog.HasCabinet
+					? "a cabinet file sets up the devices"
+					: "no cabinet file, so DOF sets up only the boards it finds") + "; device files: "
+					+ (catalog.Devices.Count == 0 ? "none" : string.Join(", ", catalog.Devices.Select(d => d.FileName))) + ".");
+				// the rows as the game has them, with what the user changed; read once DOF runs, off this thread
+				_rowSources = _rom == null ? Array.Empty<DofRowSource>() : catalog.Match(_rom)
+					.Select(r => (Row: r, Device: catalog.Devices.FirstOrDefault(d => d.Number == r.Device)))
+					.Where(r => r.Device != null)
+					.Select(r => new DofRowSource(r.Row.Device, r.Row.Rom, r.Device.FileName, Path.Combine(basePath, DofRevision.ConfigFolder, r.Device.FileName)))
+					.ToList();
 				_diagnostics = true;
 				PublishDiagnostics(true);
 			} catch {
@@ -291,7 +307,20 @@ namespace VisualPinball.Engine.DOF.Player
 			_status = "Starting";
 			// Published before the wait: a start that hangs in a controller shows as starting, not as ready.
 			PublishDiagnostics(true);
-			var (error, cabinet) = await WithCancellation(session.StartAsync(), cancellation).ConfigureAwait(false);
+			// the game's rows, for the log: the ini files are large, so they are read off the main thread while DOF starts,
+			// and done with before the game runs, which owns its copy of the configuration
+			var sources = _rowSources;
+			var reading = Task.Run(() => ReadRows(sources));
+			(string Error, string Cabinet, IReadOnlyList<DofDevicePorts> Devices) started;
+			try {
+				started = await WithCancellation(session.StartAsync(), cancellation).ConfigureAwait(false);
+			} catch {
+				// a cancelled start still lets go of the files first
+				await reading.ConfigureAwait(false);
+				throw;
+			}
+			var (error, cabinet, devices) = started;
+			var (rows, readProblem) = await reading.ConfigureAwait(false);
 			await _application.Scheduler.Switch();
 			if (error != null) {
 				_status = "DOF did not start: " + error;
@@ -305,6 +334,18 @@ namespace VisualPinball.Engine.DOF.Player
 			_cabinet = cabinet;
 			_status = "Running";
 			_application.Logger.Info("DOF runs" + (cabinet != null ? ": " + cabinet : "") + ".");
+			if (readProblem != null) {
+				_application.Logger.Warn("The game's DOF rows could not be read for the log.", readProblem);
+			}
+			foreach (var row in rows) {
+				_application.Logger.Info($"DOF row {row.Rom} of {row.FileName} puts toys on {Ports(row.Columns.SelectMany(c => Enumerable.Range(c.Port, c.Width)).ToList())}.");
+			}
+			if (devices != null) {
+				_application.Logger.Info("DOF devices: " + (devices.Count == 0 ? "none" : string.Join(", ", devices.Select(d => $"{d.Number} ({d.Count}{(d.Truncated ? "+" : "")} ports)"))) + ".");
+				foreach (var problem in Unreachable(rows, devices, _hasCabinet)) {
+					_application.Logger.Warn(problem);
+				}
+			}
 			PublishDiagnostics(true);
 		}
 
@@ -456,6 +497,159 @@ namespace VisualPinball.Engine.DOF.Player
 				_application.Logger.Warn("The triggers you changed for this game could not be applied; DOF uses the configuration as it is.", e);
 				return null;
 			}
+		}
+
+		/// <summary>A row of the game, in the ini file the game's DOF reads.</summary>
+		internal readonly struct DofRowSource
+		{
+			public readonly int Device;
+			public readonly string Rom;
+			public readonly string FileName;
+			public readonly string Path;
+
+			public DofRowSource(int device, string rom, string fileName, string path)
+			{
+				Device = device;
+				Rom = rom;
+				FileName = fileName;
+				Path = path;
+			}
+		}
+
+		/// <summary>The columns a row of the game puts something on, by their first port and how many ports they take.</summary>
+		internal readonly struct DofRowPorts
+		{
+			public readonly int Device;
+			public readonly string Rom;
+			public readonly string FileName;
+			public readonly IReadOnlyList<(int Port, int Width)> Columns;
+
+			public DofRowPorts(int device, string rom, string fileName, IReadOnlyList<(int Port, int Width)> columns)
+			{
+				Device = device;
+				Rom = rom;
+				FileName = fileName;
+				Columns = columns;
+			}
+		}
+
+		/// <summary>The columns of the game's rows, for the log; never throws, the rows read before a problem and the problem.</summary>
+		private static (IReadOnlyList<DofRowPorts> Rows, Exception Problem) ReadRows(IReadOnlyList<DofRowSource> sources)
+		{
+			var rows = new List<DofRowPorts>();
+			try {
+				foreach (var source in sources) {
+					var ini = DofIniRow.Read(source.Path, source.Rom);
+					if (ini != null) {
+						rows.Add(new DofRowPorts(source.Device, source.Rom, source.FileName, Columns(ini)));
+					}
+				}
+				return (rows, null);
+			} catch (Exception e) {
+				return (rows, e);
+			}
+		}
+
+		/// <summary>
+		/// The columns a row puts something on: one port each, three for a colour. A column of <c>0</c>, <c>OFF</c> or only
+		/// those puts nothing; a variable counts as something, as it is written.
+		/// </summary>
+		internal static IReadOnlyList<(int Port, int Width)> Columns(DofIniRow row)
+		{
+			var columns = new List<(int, int)>();
+			var port = 1;
+			while (port <= row.Extent) {
+				// null for a port of a wider column; a colour takes three
+				var single = row.SettingOf(port, 1);
+				if (single != null) {
+					if (Fires(single)) {
+						columns.Add((port, 1));
+					}
+					port++;
+					continue;
+				}
+				var colour = row.SettingOf(port, 3);
+				if (colour == null) {
+					port++;
+					continue;
+				}
+				if (Fires(colour)) {
+					columns.Add((port, 3));
+				}
+				port += 3;
+			}
+			return columns;
+		}
+
+		// a part that starts with 0 or OFF is fixed off, whatever follows: libdof discards it
+		private static bool Fires(string setting) => setting.Split('/')
+			.Select(s => s.Split((char[])null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "")
+			.Any(s => s.Length > 0 && s != DofIniRow.Nothing && !s.Equals("off", StringComparison.OrdinalIgnoreCase));
+
+		/// <summary>
+		/// Why toys of the game's rows don't fire on the devices DOF set up: a device it has none of, or columns whose ports
+		/// drive nothing on it, such as ports past its last. A toy a column's first port names takes the whole column.
+		/// </summary>
+		internal static IEnumerable<string> Unreachable(IReadOnlyList<DofRowPorts> rows, IReadOnlyList<DofDevicePorts> devices, bool hasCabinet)
+		{
+			foreach (var row in rows) {
+				if (row.Columns.Count == 0) {
+					continue;
+				}
+				DofDevicePorts? found = null;
+				foreach (var d in devices) {
+					if (d.Number == row.Device) {
+						found = d;
+						break;
+					}
+				}
+				if (found == null) {
+					yield return $"DOF row {row.Rom} of {row.FileName} puts toys on device {row.Device}, which DOF did not set up, so none of them fire: "
+						+ (hasCabinet
+							? $"neither the cabinet file nor a board DOF found sets up a device {row.Device}."
+							: $"there is no cabinet file, and DOF found no board that is device {row.Device}.");
+					continue;
+				}
+				var device = found.Value;
+				var none = new List<int>();
+				foreach (var (port, width) in row.Columns) {
+					// past what the description lists, nothing is known
+					if (device.Truncated && port + width - 1 > device.Count) {
+						continue;
+					}
+					var first = device.KindOf(port);
+					if (first == DofPortKind.Toy) {
+						continue;
+					}
+					// of a colour on outputs, the ports that drive nothing
+					none.AddRange(Enumerable.Range(port, width).Where(p => device.KindOf(p) == DofPortKind.None));
+				}
+				if (none.Count == 0) {
+					continue;
+				}
+				yield return $"DOF row {row.Rom} of {row.FileName} puts toys on {Ports(none)} of device {row.Device}, which drive nothing "
+					+ (device.Truncated ? $"(the description of device {row.Device} ends at port {device.Count})" : $"(device {row.Device} goes up to port {device.Count})")
+					+ ", so those toys don't fire"
+					+ (hasCabinet ? "." : ". Without a cabinet file DOF sets up a board with the outputs it has; a cabinet file can give the device more.");
+			}
+		}
+
+		/// <summary>Ports in ranges: "port 7", "ports 1-4, 7", "no ports".</summary>
+		internal static string Ports(IReadOnlyList<int> ports)
+		{
+			if (ports.Count == 0) {
+				return "no ports";
+			}
+			var parts = new List<string>();
+			for (var i = 0; i < ports.Count;) {
+				var j = i;
+				while (j + 1 < ports.Count && ports[j + 1] == ports[j] + 1) {
+					j++;
+				}
+				parts.Add(j > i ? $"{ports[i]}-{ports[j]}" : ports[i].ToString(System.Globalization.CultureInfo.InvariantCulture));
+				i = j + 1;
+			}
+			return (ports.Count == 1 ? "port " : "ports ") + string.Join(", ", parts);
 		}
 
 		/// <summary>The ROM the gamelogic engine plays, which PinMAME prepares first; null for other engines.</summary>

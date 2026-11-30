@@ -284,6 +284,50 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void LogsTheToysAGameCantFire()
+		{
+			// a Pinscape with 16 outputs and no cabinet file, a row with toys up to port 22, as a tester had it
+			var row = DofIniRow.Parse("[Config DOF]\nt2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,S4/S5/S9,S6/S8,S46,S48,0,S2 600 I25\n", "t2");
+			var columns = DofPlugin.Columns(row);
+			Assert.That(columns, Is.EqualTo(new[] { (17, 1), (18, 1), (19, 1), (20, 1), (22, 1) }));
+			var rows = new[] {
+				new DofPlugin.DofRowPorts(51, "t2", "directoutputconfig51.ini", columns),
+				new DofPlugin.DofRowPorts(30, "t2", "directoutputconfig30.ini", new[] { (1, 3) }),
+			};
+			var devices = new[] { new DofDevicePorts(51, new string('o', 16)) };
+			Assert.That(DofPlugin.Unreachable(rows, devices, false), Is.EqualTo(new[] {
+				"DOF row t2 of directoutputconfig51.ini puts toys on ports 17-20, 22 of device 51, which drive nothing (device 51 goes up to port 16), so those toys "
+					+ "don't fire. Without a cabinet file DOF sets up a board with the outputs it has; a cabinet file can give the device more.",
+				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: there is no cabinet file, and DOF "
+					+ "found no board that is device 30.",
+			}));
+			// what a cabinet file maps fires; a toy a column's first port names takes the whole column
+			devices = new[] { new DofDevicePorts(51, new string('o', 20) + "tt"), new DofDevicePorts(30, "t") };
+			Assert.That(DofPlugin.Unreachable(rows, devices, true), Is.Empty);
+			Assert.That(DofPlugin.Unreachable(rows, new[] { new DofDevicePorts(51, new string('o', 16) + "-o-ooo") }, true), Is.EqualTo(new[] {
+				"DOF row t2 of directoutputconfig51.ini puts toys on ports 17, 19 of device 51, which drive nothing (device 51 goes up to port 22), so those toys don't fire.",
+				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: neither the cabinet file nor a board "
+					+ "DOF found sets up a device 30.",
+			}));
+			// a colour on outputs needs all three; past a truncated description nothing is said
+			var colour = new[] { new DofPlugin.DofRowPorts(1, "t2", "directoutputconfig.ini", new[] { (1, 3), (4, 3) }) };
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo") }, true), Is.EqualTo(new[] {
+				"DOF row t2 of directoutputconfig.ini puts toys on port 6 of device 1, which drive nothing (device 1 goes up to port 5), so those toys don't fire.",
+			}));
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo+") }, true), Is.Empty);
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "o-oooo+") }, true), Is.EqualTo(new[] {
+				"DOF row t2 of directoutputconfig.ini puts toys on port 2 of device 1, which drive nothing (the description of device 1 ends at port 6), so those toys don't fire.",
+			}));
+
+			// 0, OFF and only those fire nothing, whatever follows them; a colour takes three ports
+			row = DofIniRow.Parse("[Config DOF]\nr,OFF 100,0/0,S1 Red,0 50,S2\n", "r");
+			Assert.That(DofPlugin.Columns(row), Is.EqualTo(new[] { (3, 3), (7, 1) }));
+			Assert.That(DofPlugin.Ports(new[] { 17, 18, 19, 20, 22 }), Is.EqualTo("ports 17-20, 22"));
+			Assert.That(DofPlugin.Ports(new[] { 6 }), Is.EqualTo("port 6"));
+			Assert.That(DofPlugin.Ports(new int[0]), Is.EqualTo("no ports"));
+		}
+
+		[Test]
 		public void SaysWhyATestCantSetAPort()
 		{
 			var native = new RecordingTestNative { Ports = new[] { new DofDevicePorts(1, "ooooot-") } };
