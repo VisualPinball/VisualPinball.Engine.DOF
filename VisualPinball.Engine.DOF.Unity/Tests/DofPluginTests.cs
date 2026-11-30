@@ -836,6 +836,137 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			yield return host.Await(host.Plugin.Quiescence, "quiescence");
 		}
 
+		private static PluginChoiceRequest GameRequest(string rom = "vpetest_l1")
+			=> new PluginChoiceRequest(new GameIdentity("pinmame", rom), new PluginSettingsSnapshot(1), "windows");
+
+		private static PluginOutputMap GameOutputs(DofTestHost host, string rom = "vpetest_l1")
+			=> host.Factory.DescribeOutputsAsync(DofPluginFactory.GameOutputsProvider, GameRequest(rom), CancellationToken.None).Result;
+
+		private static PluginActionResult SetTrigger(DofTestHost host, string output, string trigger, string rom = "vpetest_l1")
+			=> host.Factory.SetTriggerAsync(DofPluginFactory.GameOutputsProvider, output, trigger, GameRequest(rom), CancellationToken.None).Result;
+
+		[Test]
+		public void ShowsWhatFiresTheToysInAGame()
+		{
+			var host = Host();
+			host.Import(367, "vpetest,S1,0,E2 White", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
+			var map = GameOutputs(host);
+			Assert.That(map.TriggersEditable, Is.True);
+			var board = map.Boards.Single();
+			Assert.That((board.Rearrangeable, board.Toys.Count, board.AcceptsNewToys), Is.EqualTo((false, 0, false)), "what drives an output is chosen for every game");
+			Assert.That(board.Outputs.All(o => o.Toy.Length == 0), Is.True);
+			Assert.That(board.Outputs.Take(5).Select(o => o.Trigger), Is.EqualTo(new[] { "S1", "", "E2 White", "", "" }), "an RGB toy's on its red");
+			Assert.That(board.Outputs.Any(o => o.TriggerChanged), Is.False);
+
+			var none = GameOutputs(host, "other_l1");
+			Assert.That(none.Boards, Is.Empty);
+			Assert.That(none.EmptyMessage, Does.Contain("no rows for other_l1"));
+			Assert.That(none.TriggersEditable, Is.False);
+		}
+
+		[Test]
+		public void ChangesWhatFiresAToyInAGame()
+		{
+			var host = Host();
+			host.Import(368, "vpetest,S1,0,E2 White", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
+			var result = SetTrigger(host, "1:1", " S28 Blink ");
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("S28 Blink fires Knocker in vpetest now."));
+			Assert.That(SetTrigger(host, "1:3", "L5").Success, Is.True, "an RGB toy fires in white without a colour");
+			var outputs = GameOutputs(host).Boards.Single().Outputs;
+			Assert.That(outputs.Take(3).Select(o => (o.Trigger, o.TriggerChanged)), Is.EqualTo(new[] { ("S28 Blink", true), ("", false), ("L5 #FFFFFF", true) }));
+			Assert.That(GameOutputs(host, "vpetest_l2").Boards.Single().Outputs[0].Trigger, Is.EqualTo("S28 Blink"), "kept for the row, which other versions of the game share");
+
+			Assert.That(SetTrigger(host, "1:1", "S1,S2").Message, Does.Contain("comma"));
+			Assert.That(SetTrigger(host, "1:1", "S1 Red").Success, Is.False, "a colour fires an RGB toy only");
+			Assert.That(SetTrigger(host, "1:-2", "S3").Success, Is.False, "nothing is on an output nothing drives");
+			Assert.That(SetTrigger(host, "1:1", "S3", "other_l1").Message, Does.Contain("no rows for other_l1"));
+
+			result = SetTrigger(host, "1:1", "");
+			Assert.That(result.Message, Does.StartWith("Nothing fires Knocker in vpetest now."));
+			Assert.That(GameOutputs(host).Boards.Single().Outputs[0].Trigger, Is.Empty);
+			result = SetTrigger(host, "1:1", null);
+			Assert.That(result.Message, Does.StartWith("Knocker fires as the configuration says in vpetest."));
+			Assert.That(SetTrigger(host, "1:3", "E2 White").Success, Is.True);
+			outputs = GameOutputs(host).Boards.Single().Outputs;
+			Assert.That(outputs.Take(3).Select(o => (o.Trigger, o.TriggerChanged)), Is.EqualTo(new[] { ("S1", false), ("", false), ("E2 White", false) }),
+				"what the configuration says is no change");
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofGameTriggers.FileName)), Is.False, "nothing is left changed");
+
+			host.Import(368, "vpetest,S1,0,E2 White,S4", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\",\"\",\"\",\"Shaker\"");
+			Assert.That(SetTrigger(host, "1:6", "S9").Success, Is.True);
+			host.Import(368, "vpetest,S1,0,E2 White,S5", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\",\"\",\"\",\"Shaker\"");
+			Assert.That(GameOutputs(host).Boards.Single().Outputs[5].Trigger, Is.EqualTo("S9"), "kept across imports");
+
+			// a colour on a toy an import made a single one: the configuration's fires it, and the user's stays to reset
+			Assert.That(SetTrigger(host, "1:3", "L5").Success, Is.True);
+			host.Import(368, "vpetest,S1,0,S7", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
+			var flasher = GameOutputs(host).Boards.Single().Outputs[2];
+			Assert.That((flasher.Trigger, flasher.TriggerChanged, flasher.Note), Is.EqualTo(("S7", true, "Yours doesn't fit")));
+			Assert.That(SetTrigger(host, "1:3", null).Success, Is.True);
+			flasher = GameOutputs(host).Boards.Single().Outputs[2];
+			Assert.That((flasher.Trigger, flasher.TriggerChanged, flasher.Note), Is.EqualTo(("S7", false, "")));
+
+			// one on a port that became the green of an RGB toy goes with the toy's reset
+			Assert.That(SetTrigger(host, "1:4", "S8").Success, Is.True);
+			host.Import(368, "vpetest,S1,0,E2 White", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
+			flasher = GameOutputs(host).Boards.Single().Outputs[2];
+			Assert.That((flasher.Trigger, flasher.TriggerChanged, flasher.Note), Is.EqualTo(("E2 White", true, "Yours doesn't fit")));
+			Assert.That(SetTrigger(host, "1:3", null).Success, Is.True);
+			Assert.That(SetTrigger(host, "1:6", null).Success, Is.True);
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofGameTriggers.FileName)), Is.False, "nothing is left of it");
+		}
+
+		[Test]
+		public void OffersTheSolenoidsLampsAndSwitchesOfAPinMameGame()
+		{
+			var mappings = new VisualPinball.Unity.MappingConfig {
+				Coils = new List<VisualPinball.Unity.CoilMapping> {
+					new VisualPinball.Unity.CoilMapping { Id = "28", Description = "" },
+					new VisualPinball.Unity.CoilMapping { Id = "28", Description = "Shaker" },
+					new VisualPinball.Unity.CoilMapping { Id = "c_name", Description = "Not PinMAME's" },
+				},
+				Lamps = new List<VisualPinball.Unity.LampMapping> {
+					new VisualPinball.Unity.LampMapping { Id = "12", Description = "Shoot again" },
+					new VisualPinball.Unity.LampMapping { Id = "3", Source = VisualPinball.Engine.Game.Engines.LampSource.GI, Description = "Playfield" },
+					new VisualPinball.Unity.LampMapping { Id = "5", IsCoil = true, Description = "Flasher" },
+				},
+				Switches = new List<VisualPinball.Unity.SwitchMapping> {
+					new VisualPinball.Unity.SwitchMapping { Id = "25", Description = "Left outlane" },
+				},
+			};
+			var outputs = DofPluginFactory.GameOutputsOf(mappings);
+			Assert.That(outputs.Select(o => (o.Trigger, o.Label)), Is.EqualTo(new[] {
+				("S5", "Flasher"), ("S28", "Shaker"), ("L12", "Shoot again"), ("G3", "Playfield"), ("W25", "Left outlane"),
+			}));
+			Assert.That(DofPluginFactory.GameOutputsOf(new VisualPinball.Unity.MappingConfig()), Is.Empty);
+		}
+
+		[UnityTest]
+		public IEnumerator FiresAToyWithWhatTheUserChoseForTheGame()
+		{
+			const int universe = 369;
+			var host = Host();
+			host.Import(universe, "vpetest,S1,S2", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			Assert.That(SetTrigger(host, "1:1", "S7").Success, Is.True);
+			var feed = host.PublishFeed();
+			yield return host.Await(host.Plugin.PrepareGameAsync(host.Game(), CancellationToken.None), "prepare");
+			Assert.That(Directory.Exists(Path.Combine(host.Factory.Store.Root, DofGameConfig.FolderName)), Is.True, "the game runs a copy");
+			yield return host.Await(host.Plugin.StartGameAsync(CancellationToken.None), "start");
+			Assert.That(feed.BeginSnapshot(), Is.True);
+			feed.PublishSnapshot(RealtimeOutputKind.Solenoid, 1, 255);
+			feed.PublishSnapshot(RealtimeOutputKind.Solenoid, 2, 255);
+			feed.EndSnapshot();
+			Expect(universe, f => f[0] == 0 && f[1] == 255, "S1 fires the knocker no more; S2 still fires the shaker");
+			var mark = _capture.Count(universe);
+			feed.Publish(RealtimeOutputKind.Solenoid, 7, 255);
+			Expect(universe, f => f[0] == 255, "S7 fires the knocker", mark);
+			yield return host.Await(host.Plugin.StopGameAsync(CancellationToken.None), "stop");
+			yield return host.Await(host.Plugin.Quiescence, "quiescence");
+			Assert.That(File.ReadAllText(Path.Combine(host.Factory.Store.Active.ConfigDir, "directoutputconfig.ini")), Does.Contain("vpetest,S1,S2"),
+				"the configuration itself is as imported");
+		}
+
 		[Test]
 		public void ListsTheRomsOfTheConfiguration()
 		{

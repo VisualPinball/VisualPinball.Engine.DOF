@@ -17,6 +17,7 @@ using NLog;
 using UnityEngine;
 using VisualPinball.Engine.DOF.Configuration;
 using VisualPinball.Engine.DOF.Detection;
+using LampSource = VisualPinball.Engine.Game.Engines.LampSource;
 using VisualPinball.Plugins;
 using VisualPinball.Unity;
 using Logger = NLog.Logger;
@@ -27,7 +28,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -218,9 +219,11 @@ namespace VisualPinball.Engine.DOF.Player
 						new PluginField("Port", "Port", SettingKind.Choice) { Default = "", Provider = "serial-port-names", Row = "port" },
 					} },
 				new PluginField("ApplySerialOverrides", "Apply ports", SettingKind.Action) { Provider = "apply-serial-overrides", AttachTo = "SerialOverrides" }),
-			new PluginSettingsGroup("This game", "Which configuration rows the game uses.",
+			new PluginSettingsGroup("This game", "Which configuration rows the game uses, and what of the game fires each toy.",
 				new PluginField("Rom", "Game name", SettingKind.Choice) { Default = DofGameSetup.Auto, Scope = ConfigurationScope.GameOnly, Provider = "roms", FullWidth = true,
-					Description = "Automatic uses the ROM the game plays, or the name the table sets for DOF. A table mapping for the table's name is offered here." }));
+					Description = "Automatic uses the ROM the game plays, or the name the table sets for DOF. A table mapping for the table's name is offered here." },
+				new PluginField("GameOutputs", "What fires the toys", SettingKind.Outputs) { Scope = ConfigurationScope.GameOnly, Provider = GameOutputsProvider, FullWidth = true,
+					Description = "What the configuration's rows fire each toy with in this game. Choose a toy to fire it with something else: it applies to this game only, and stays when you import a configuration again." }));
 
 		#endregion
 
@@ -501,8 +504,252 @@ namespace VisualPinball.Engine.DOF.Player
 		public Task<PluginOutputMap> DescribeOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
 		{
 			var leases = LeasesFor(request);
-			return Task.Run(() => DescribeOutputs(provider, leases, cancellation), cancellation);
+			return provider == GameOutputsProvider
+				? DescribeGameOutputsAsync(request, leases, cancellation)
+				: Task.Run(() => DescribeOutputs(provider, leases, cancellation), cancellation);
 		}
+
+		/// <summary>The field that shows what fires the toys in a game.</summary>
+		internal const string GameOutputsProvider = "game-outputs";
+
+		/// <summary>
+		/// The boards a game has rows on, each toy with what fires it in the game; and for a PinMAME game, its solenoids, lamps
+		/// and switches by the names the table gives them, to pick from.
+		/// </summary>
+		private async Task<PluginOutputMap> DescribeGameOutputsAsync(PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
+		{
+			var map = await Task.Run(() => DescribeGameOutputs(request, leases, cancellation), cancellation).ConfigureAwait(false);
+			var path = request?.Package?.Path;
+			if (map.TriggersEditable && request.Game?.Provider == "pinmame" && !string.IsNullOrEmpty(path)) {
+				try {
+					map.GameOutputs = GameOutputsOf(await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false));
+				} catch (Exception e) when (!(e is OperationCanceledException)) {
+					Logger.Warn(e, "[DOF] The switches, coils and lamps of " + path + " could not be read.");
+				}
+			}
+			return map;
+		}
+
+		private PluginOutputMap DescribeGameOutputs(PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			var store = Store;
+			using var lease = store.AcquireForReading();
+			var revision = lease?.Revision;
+			if (revision == null) {
+				return new PluginOutputMap(Array.Empty<PluginOutputBoard>(), "Import a DOF configuration to see what fires the toys in this game.");
+			}
+			var catalog = CatalogOf(revision);
+			var (_, rows, problem) = GameRows(request, catalog);
+			if (rows.Count == 0) {
+				return new PluginOutputMap(Array.Empty<PluginOutputBoard>(), problem);
+			}
+			var detected = DetectedBoards(catalog);
+			var wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
+			var names = ReadNames(store.Root) ?? DofToyNames.None;
+			var triggers = ReadTriggers(store.Root) ?? DofGameTriggers.None;
+			var boards = new List<PluginOutputBoard>();
+			foreach (var row in rows) {
+				var device = catalog.Devices.FirstOrDefault(d => d.Number == row.Device);
+				if (device == null) {
+					continue;
+				}
+				DofIniRow ini;
+				try {
+					ini = DofIniRow.Read(Path.Combine(revision.ConfigDir, device.FileName), row.Rom);
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					Logger.Warn(e, "[DOF] The row of " + row.Rom + " could not be read from " + device.FileName + ".");
+					ini = null;
+				}
+				var board = Board(device, detected, Reach(catalog, detected, device.Number), wiring, names);
+				var rgb = DofGameConfig.RgbStarts(device);
+				foreach (var output in board.Outputs) {
+					// what drives the output is chosen and shown on the global page; here only what fires it, a note saying when
+					// the user's trigger doesn't
+					output.Toy = "";
+					output.Note = "";
+					if (!DofPortTest.TryParse(output.Id, out _, out var port) || port < 1
+						|| output.Channel != PluginOutputChannel.None && output.Channel != PluginOutputChannel.Red) {
+						continue;
+					}
+					// What fires it as the game runs: the user's trigger, unless a configuration imported since makes it not fit; kept
+					// for one that fits it again, and changed like one that fits.
+					var width = rgb.Contains(port) ? 3 : 1;
+					var saved = triggers.SettingOf(row.Rom, device.Number, port);
+					var applies = saved != null && ini != null && DofGameConfig.Change(ini, rgb, port, saved, out _) != null;
+					// one saved on the green or blue of an RGB toy, from before an import made one of it, is reset with the toy
+					var inside = width == 3 && (triggers.SettingOf(row.Rom, device.Number, port + 1) != null || triggers.SettingOf(row.Rom, device.Number, port + 2) != null);
+					output.Trigger = applies ? DofIniRow.Fit(saved, width == 3, out _) : ini?.SettingOf(port, width) ?? "";
+					output.TriggerChanged = saved != null || inside;
+					if (saved != null && !applies || inside) {
+						output.Note = "Yours doesn't fit";
+					}
+				}
+				board.Rearrangeable = false;
+				board.Toys = Array.Empty<PluginOutputToy>();
+				board.AcceptsNewToys = false;
+				boards.Add(board);
+			}
+			return new PluginOutputMap(boards, problem, leases == null ? NoTestsYet : "") { TriggersEditable = boards.Count > 0 };
+		}
+
+		/// <summary>
+		/// The ROM a game uses as its settings choose it, and the configuration's rows for it, one per device; with why it has
+		/// none.
+		/// </summary>
+		private static (string Rom, IReadOnlyList<DofRomRow> Rows, string Problem) GameRows(PluginChoiceRequest request, DofCatalog catalog)
+		{
+			var game = request?.Game;
+			if (game == null) {
+				return (null, Array.Empty<DofRomRow>(), "Choose a game to see what fires the toys in it.");
+			}
+			var setting = request.Settings?.String("Rom", DofGameSetup.Auto) ?? DofGameSetup.Auto;
+			var (rom, problem) = DofGameSetup.ResolveRom(setting, game.Value, null, null, catalog);
+			if (rom == null) {
+				return (null, Array.Empty<DofRomRow>(), problem ?? "The game has no name DOF knows: choose one under Game name.");
+			}
+			var rows = catalog.Match(rom);
+			return (rom, rows, rows.Count == 0 ? $"The configuration has no rows for {rom}, so nothing fires the toys in this game." : "");
+		}
+
+
+		/// <summary>
+		/// What of a game can fire a toy, from the table's mappings of a PinMAME game: its solenoids, flashers on solenoids,
+		/// lamps, GI strings and switches, by number, each with the first name the table gives it.
+		/// </summary>
+		internal static IReadOnlyList<PluginGameOutput> GameOutputsOf(MappingConfig mappings)
+		{
+			var outputs = new List<(char Letter, int Number, string Label)>();
+			void Add(char letter, string id, string description)
+			{
+				if (int.TryParse(id?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number)) {
+					outputs.Add((letter, number, description?.Trim() ?? ""));
+				}
+			}
+			foreach (var coil in mappings?.Coils ?? new List<CoilMapping>()) {
+				Add('S', coil.Id, coil.Description);
+			}
+			foreach (var lamp in mappings?.Lamps ?? new List<LampMapping>()) {
+				Add(lamp.IsCoil ? 'S' : lamp.Source == LampSource.GI ? 'G' : 'L', lamp.Id, lamp.Description);
+			}
+			foreach (var sw in mappings?.Switches ?? new List<SwitchMapping>()) {
+				Add('W', sw.Id, sw.Description);
+			}
+			const string order = "SLGW";
+			return outputs
+				.GroupBy(o => (o.Letter, o.Number))
+				.Select(g => (g.Key.Letter, g.Key.Number, Label: g.Select(o => o.Label).FirstOrDefault(l => l.Length > 0) ?? ""))
+				.OrderBy(o => order.IndexOf(o.Letter)).ThenBy(o => o.Number)
+				.Select(o => new PluginGameOutput(o.Letter + o.Number.ToString(CultureInfo.InvariantCulture), o.Label))
+				.ToList();
+		}
+
+		/// <summary>What the user changed of the games' rows, of a folder; null when its file can't be read, after a few tries.</summary>
+		private static DofGameTriggers ReadTriggers(string root)
+		{
+			for (var attempt = 1; ; attempt++) {
+				try {
+					return DofGameTriggers.Load(root);
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					if (attempt == 3) {
+						Logger.Warn(e, "[DOF] What you changed of the games' triggers could not be read.");
+						return null;
+					}
+					Thread.Sleep(20);
+				}
+			}
+		}
+
+		public Task<PluginActionResult> SetTriggerAsync(string provider, string output, string trigger, PluginChoiceRequest request, CancellationToken cancellation)
+			=> Task.Run(() => provider != GameOutputsProvider ? new PluginActionResult(false, "Unknown DOF outputs.") : SetTrigger(output, trigger, request, cancellation), cancellation);
+
+		/// <summary>
+		/// Changes what fires the toy on a port in the game's row of its device: a trigger as libdof takes it, empty for nothing,
+		/// null for the configuration's. Kept beside the configuration, for every configuration imported later.
+		/// </summary>
+		private PluginActionResult SetTrigger(string id, string trigger, PluginChoiceRequest request, CancellationToken cancellation)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			if (!DofPortTest.TryParse(id, out var device, out var port)) {
+				return new PluginActionResult(false, "Unknown output.");
+			}
+			// an output nothing drives has its number as a negative port
+			if (port < 1) {
+				return new PluginActionResult(false, "Nothing is on that output, so nothing can fire it.");
+			}
+			var store = Store;
+			using var lease = store.AcquireForReading();
+			var revision = lease?.Revision;
+			if (revision == null) {
+				return new PluginActionResult(false, "Import a DOF configuration first.");
+			}
+			var catalog = CatalogOf(revision);
+			var (rom, rows, problem) = GameRows(request, catalog);
+			var matching = rows.Where(r => r.Device == device).ToList();
+			var entry = catalog.Devices.FirstOrDefault(d => d.Number == device);
+			if (matching.Count == 0 || entry == null) {
+				return new PluginActionResult(false, rows.Count == 0 ? problem : $"The configuration has no row for {rom} on device {device}.");
+			}
+			var row = matching[0];
+			DofIniRow ini;
+			try {
+				ini = DofIniRow.Read(Path.Combine(revision.ConfigDir, entry.FileName), row.Rom);
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+				return new PluginActionResult(false, $"The row of {row.Rom} could not be read: {e.Message}");
+			}
+			if (ini == null) {
+				return new PluginActionResult(false, $"{entry.FileName} has no row for {row.Rom} any more.");
+			}
+			var rgb = DofGameConfig.RgbStarts(entry);
+			var width = rgb.Contains(port) ? 3 : 1;
+			string setting = null;
+			if (trigger != null) {
+				setting = DofIniRow.Fit(trigger, width == 3, out var invalid);
+				if (setting == null) {
+					return new PluginActionResult(false, invalid);
+				}
+				if (setting.Length > DofGameTriggers.MaxLength) {
+					return new PluginActionResult(false, $"A trigger can have {DofGameTriggers.MaxLength} characters at most.");
+				}
+				if (DofGameConfig.Change(ini, rgb, port, setting, out var unfit) == null) {
+					return new PluginActionResult(false, unfit);
+				}
+				// what the configuration says is no change
+				if (string.Equals(setting, ini.SettingOf(port, width), StringComparison.Ordinal)) {
+					setting = null;
+				}
+			}
+			var header = port <= entry.Ports.Count ? entry.Ports[port - 1]?.Trim() ?? "" : "";
+			var name = header.Length > 0 ? header : ReadNames(store.Root)?.NameOf(device, port) ?? "";
+			var toy = name.Length > 0 ? name : $"port {port} of device {device}";
+			lock (WiringFileLock) {
+				// a page left meanwhile changes nothing
+				cancellation.ThrowIfCancellationRequested();
+				var triggers = ReadTriggers(store.Root);
+				if (triggers == null) {
+					return new PluginActionResult(false, "What you changed of the games' triggers could not be read, so nothing was changed. Try again.");
+				}
+				try {
+					cancellation.ThrowIfCancellationRequested();
+					var next = triggers.With(row.Rom, device, port, setting);
+					// what was saved on the green and blue goes with the toy (see DescribeGameOutputs)
+					if (width == 3) {
+						next = next.With(row.Rom, device, port + 1, null).With(row.Rom, device, port + 2, null);
+					}
+					next.Save(store.Root);
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					Logger.Warn(e, "[DOF] Saving the game triggers failed.");
+					return new PluginActionResult(false, "Not changed: " + e.Message);
+				}
+			}
+			Logger.Info($"[DOF] {toy} of {row.Rom} fires on {(setting == null ? "what the configuration says" : setting.Length == 0 ? "nothing" : setting)}.");
+			var fires = setting == null ? $"{Capital(toy)} fires as the configuration says in {row.Rom}."
+				: setting.Length == 0 ? $"Nothing fires {toy} in {row.Rom} now."
+				: $"{setting} fires {toy} in {row.Rom} now.";
+			return new PluginActionResult(true, DofOwnership.InUse ? fires + " A running game keeps what it started with: it applies from the next game." : fires);
+		}
+
+		private static string Capital(string text) => text.Length > 0 ? char.ToUpperInvariant(text[0]) + text.Substring(1) : text;
 
 		private PluginOutputMap DescribeOutputs(string provider, PluginOutputLeases leases, CancellationToken cancellation)
 		{
@@ -728,7 +975,7 @@ namespace VisualPinball.Engine.DOF.Player
 		{
 			var leases = LeasesFor(request);
 			return Task.Run(() => {
-				if (provider != "outputs") {
+				if (provider != "outputs" && provider != GameOutputsProvider) {
 					return new PluginActionResult(false, "Unknown DOF outputs.");
 				}
 				try {

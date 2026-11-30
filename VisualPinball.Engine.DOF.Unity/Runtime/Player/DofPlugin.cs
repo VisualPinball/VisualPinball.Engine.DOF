@@ -151,8 +151,10 @@ namespace VisualPinball.Engine.DOF.Player
 				var selection = new PluginResourceSelection(ResourceKind.RealtimeOutputs) { Controller = game.ControllerId, Session = game.Session };
 				var outputs = activity.Own(game.Resources.Bind<IPluginRealtimeOutputSource>(selection));
 				var feed = FeedOf(outputs);
+				// what the user changed of the game's rows, in a copy only this game uses: the previous game's is done with it
+				var basePath = (_rom != null ? GameConfig(revision, catalog, game) : null) ?? revision.BasePath;
 				session = new DofGameSession(new DofSessionOptions {
-					BasePath = revision.BasePath,
+					BasePath = basePath,
 					RomName = _rom,
 					GameSession = unchecked((int)game.Session),
 					// Without a feed only the triggers drive DOF; there is no initial state to wait for.
@@ -400,6 +402,55 @@ namespace VisualPinball.Engine.DOF.Player
 				case DofLogLevel.Warning: _application.Logger.Warn(message); break;
 				case DofLogLevel.Debug: _application.Logger.Debug(message); break;
 				default: _application.Logger.Info(message); break;
+			}
+		}
+
+		/// <summary>
+		/// The base path of a copy of the configuration with what the user changed of the game's rows; null when nothing is
+		/// changed or the copy can't be made, so the game uses the configuration as it is. The log says what wasn't applied.
+		/// </summary>
+		private string GameConfig(DofRevision revision, DofCatalog catalog, PluginGameContext game)
+		{
+			var root = _factory.Store.Root;
+			try {
+				var rows = catalog.Match(_rom);
+				var triggers = DofGameTriggers.Load(root);
+				// The settings page changes the rows of the ROM it finds without a running game. The game may play a compatible
+				// ROM, or have a name for DOF, with rows of their own: on a port where the user's trigger of those doesn't apply,
+				// the page's does, where it applies on the page.
+				var (pageRom, _) = DofGameSetup.ResolveRom(game.Settings.String("Rom", DofGameSetup.Auto), game.Identity, null, null, catalog);
+				foreach (var pageRow in pageRom != null ? catalog.Match(pageRom) : Array.Empty<DofRomRow>()) {
+					var device = catalog.Devices.FirstOrDefault(d => d.Number == pageRow.Device);
+					// the files are large: read only for a device the user changed
+					if (triggers.Of(pageRow.Rom, pageRow.Device).Count == 0) {
+						continue;
+					}
+					foreach (var row in rows.Where(r => device != null && r.Device == pageRow.Device && !string.Equals(r.Rom, pageRow.Rom, StringComparison.OrdinalIgnoreCase)).Take(1)) {
+						var path = Path.Combine(revision.ConfigDir, device.FileName);
+						var (own, page) = (DofIniRow.Read(path, row.Rom), DofIniRow.Read(path, pageRow.Rom));
+						var rgb = DofGameConfig.RgbStarts(device);
+						foreach (var (port, setting) in triggers.Of(pageRow.Rom, pageRow.Device)) {
+							var mine = triggers.SettingOf(row.Rom, row.Device, port);
+							if (own == null || page == null || mine != null && DofGameConfig.Change(own, rgb, port, mine, out _) != null
+								|| DofGameConfig.Change(page, rgb, port, setting, out _) == null) {
+								continue;
+							}
+							triggers = triggers.With(row.Rom, row.Device, port, setting);
+						}
+					}
+				}
+				var problems = new List<string>();
+				var basePath = DofGameConfig.Build(revision, catalog, root, rows, triggers, problems);
+				foreach (var problem in problems) {
+					_application.Logger.Warn("A trigger you changed for this game is not applied: " + problem);
+				}
+				if (basePath != null) {
+					_application.Logger.Info("DOF fires the toys with the triggers you changed for this game.");
+				}
+				return basePath;
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Xml.XmlException || e is FormatException) {
+				_application.Logger.Warn("The triggers you changed for this game could not be applied; DOF uses the configuration as it is.", e);
+				return null;
 			}
 		}
 
