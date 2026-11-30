@@ -16,6 +16,8 @@ namespace VisualPinball.Engine.DOF
 		InvalidState = 3,
 		/// <summary>Another DOF instance exists in this process.</summary>
 		Busy = 4,
+		/// <summary>The port names a toy that a port test can't light, such as a LedWiz equivalent.</summary>
+		NotSupported = 5,
 	}
 
 	/// <summary>A failed VpeDof call, with libdof's message where it gave one.</summary>

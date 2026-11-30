@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace VisualPinball.Engine.DOF.Test
@@ -16,6 +17,8 @@ namespace VisualPinball.Engine.DOF.Test
 		public string Name;
 		public int Universe;
 		public string Address = "127.0.0.1";
+		/// <summary>Whether ports of the LedWiz equivalent drive its channels; not for one only a toy uses, such as an LED strip.</summary>
+		public bool Ports = true;
 	}
 
 	/// <summary>
@@ -64,7 +67,10 @@ namespace VisualPinball.Engine.DOF.Test
 		/// </summary>
 		public TestConfig Cabinet(int perUnit, params ArtNetUnit[] units) => Cabinet(perUnit, null, units);
 
-		public TestConfig Cabinet(int perUnit, IDictionary<int, string> extraPorts, params ArtNetUnit[] units)
+		public TestConfig Cabinet(int perUnit, IDictionary<int, string> extraPorts, params ArtNetUnit[] units) => Cabinet(perUnit, extraPorts, null, units);
+
+		/// <param name="extraToys">More toys, as cabinet XML elements (<see cref="LedStrip"/>), after the equivalent.</param>
+		public TestConfig Cabinet(int perUnit, IDictionary<int, string> extraPorts, string extraToys, params ArtNetUnit[] units)
 		{
 			var xml = new StringBuilder();
 			xml.AppendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
@@ -82,7 +88,7 @@ namespace VisualPinball.Engine.DOF.Test
 			xml.AppendLine("      <LedWizNumber>1</LedWizNumber>");
 			xml.AppendLine("      <Outputs>");
 			var port = 1;
-			foreach (var unit in units) {
+			foreach (var unit in units.Where(u => u.Ports)) {
 				for (var channel = 1; channel <= perUnit; channel++, port++) {
 					xml.AppendLine($"        <LedWizEquivalentOutput><OutputName>{unit.Name}.{channel:00}</OutputName><LedWizEquivalentOutputNumber>{port}</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>");
 				}
@@ -94,10 +100,18 @@ namespace VisualPinball.Engine.DOF.Test
 			}
 			xml.AppendLine("      </Outputs>");
 			xml.AppendLine("    </LedWizEquivalent>");
+			if (extraToys != null) {
+				xml.AppendLine(extraToys);
+			}
 			xml.AppendLine("  </Toys>");
 			xml.AppendLine("</Cabinet>");
 			return Write("Cabinet.xml", xml.ToString());
 		}
+
+		/// <summary>An LED strip of a cabinet, in RGB order, whose LEDs are the first channels of an Art-Net controller.</summary>
+		public static string LedStrip(string name, ArtNetUnit unit, int width, int height)
+			=> $"    <LedStrip><Name>{name}</Name><Width>{width}</Width><Height>{height}</Height><FirstLedNumber>1</FirstLedNumber>"
+				+ $"<ColorOrder>RGB</ColorOrder><OutputControllerName>{unit.Name}</OutputControllerName></LedStrip>";
 
 		/// <summary>An ini file (directoutputconfig.ini for device 1, directoutputconfigN.ini otherwise) with table rows.</summary>
 		public TestConfig Ini(int device, params string[] rows) => Write(device == 1 ? "directoutputconfig.ini" : $"directoutputconfig{device}.ini", IniText(rows));

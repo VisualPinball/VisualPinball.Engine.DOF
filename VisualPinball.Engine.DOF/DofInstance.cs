@@ -91,7 +91,7 @@ namespace VisualPinball.Engine.DOF
 		None,
 		/// <summary>An output of a controller, which <see cref="DofInstance.TestOutput"/> sets.</summary>
 		Output,
-		/// <summary>A toy, such as an LED strip, which only its effects set.</summary>
+		/// <summary>A toy, such as an LED strip, which <see cref="DofInstance.TestToy"/> lights.</summary>
 		Toy,
 	}
 
@@ -442,7 +442,8 @@ namespace VisualPinball.Engine.DOF
 		/// </summary>
 		/// <returns>
 		/// <see cref="DofStatus.InvalidArgument"/> if the device or port does not exist or the port names a toy instead of
-		/// a controller output; <see cref="DofStatus.InvalidState"/> before init or after finish.
+		/// a controller output (<see cref="TestToy"/> lights that); <see cref="DofStatus.InvalidState"/> before init or after
+		/// finish.
 		/// </returns>
 		public DofStatus TestOutput(int device, int port, int value)
 		{
@@ -452,6 +453,34 @@ namespace VisualPinball.Engine.DOF
 			} finally {
 				Leave();
 			}
+		}
+
+		/// <summary>
+		/// Lights the toy a port of an ini device names instead of a controller output, such as an LED strip, through the
+		/// output gate: <paramref name="value"/> (0 to 255) on a layer of its own above the effects' layers, and 0 clears it.
+		/// An LED strip or another matrix gets white at a quarter of the value on every LED, so a whole strip doesn't
+		/// overload its supply; an RGB toy gets white at the value, and a toy with one output the value.
+		/// </summary>
+		/// <param name="toy">The toy the port names, as <see cref="Describe"/> lists it; default if it names none.</param>
+		/// <returns>
+		/// <see cref="DofStatus.InvalidArgument"/> if the device or port does not exist or the port names no toy;
+		/// <see cref="DofStatus.NotSupported"/> for a toy a test can't light; <see cref="DofStatus.InvalidState"/> before
+		/// init or after finish.
+		/// </returns>
+		public DofStatus TestToy(int device, int port, int value, out DofToy toy)
+		{
+			var buffer = new byte[ErrorSize];
+			int status;
+			EnterOrThrow();
+			try {
+				status = DofNative.TestToy(_dof, device, port, value, buffer, buffer.Length);
+			} finally {
+				Leave();
+			}
+			var text = Utf8.DecodeBuffer(buffer);
+			var separator = text.IndexOf('|');
+			toy = separator < 0 ? default : new DofToy(text.Substring(0, separator), text.Substring(separator + 1));
+			return (DofStatus)status;
 		}
 
 		/// <summary>The output controllers and toys, after <see cref="Init"/>.</summary>
