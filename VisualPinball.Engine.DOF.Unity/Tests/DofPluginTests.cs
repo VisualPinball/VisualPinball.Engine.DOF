@@ -390,6 +390,112 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(Outputs(host).Take(3).Select(o => o.Channel), Is.EqualTo(new[] { PluginOutputChannel.Red, PluginOutputChannel.Green, PluginOutputChannel.Blue }));
 		}
 
+		private static PluginActionResult Assign(DofTestHost host, string output, string toy)
+			=> host.Factory.AssignOutputAsync("outputs", output, toy, Request(), CancellationToken.None).Result;
+
+		private static PluginActionResult AddToy(DofTestHost host, string output, string name)
+			=> host.Factory.AddToyAsync("outputs", output, name, Request(), CancellationToken.None).Result;
+
+		private static PluginOutputBoard Board(DofTestHost host)
+			=> host.Factory.DescribeOutputsAsync("outputs", Request(), CancellationToken.None).Result.Boards.Single();
+
+		[Test]
+		public void AnOutputIsGivenAToyOrNothing()
+		{
+			var native = new RecordingTestNative();
+			var host = Host();
+			host.Factory.TestNativeFactory = _ => native;
+			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
+			host.Import(365, "vpetest,S1,0,E2 White,S2", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\",\"\",\"\",\"Shaker\"");
+			var board = Board(host);
+			Assert.That(board.Toys.Select(t => (t.Id, t.Label, t.Rgb)), Is.EqualTo(new[] { ("p1", "Knocker", false), ("p3", "Flasher", true), ("p6", "Shaker", false) }));
+			Assert.That(board.AcceptsNewToys, Is.True);
+			Assert.That(board.Outputs.Take(6).Select(o => o.Toy), Is.EqualTo(new[] { "p1", "", "p3", "p3", "p3", "p6" }));
+
+			// the knocker is cabled to output 14: what 14 had goes where the knocker was
+			var result = Assign(host, "1:14", "p1");
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Output 14 drives Knocker now."));
+			var outputs = Board(host).Outputs;
+			Assert.That((outputs[13].Label, outputs[13].Toy, outputs[13].Note), Is.EqualTo(("Knocker", "p1", "Moved from 1")));
+			Assert.That(outputs[0].Id, Is.EqualTo("1:14"));
+			// the ids stay the ports': port 1 drives output 14
+			Assert.That(Assign(host, "1:1", "p1").Success, Is.False, "it is there already");
+
+			// nothing: the shaker is on no output, still listed, and its output can't be tested
+			result = Assign(host, "1:6", null);
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Output 6 drives nothing now: Shaker is on no output."));
+			board = Board(host);
+			Assert.That((board.Outputs[5].Id, board.Outputs[5].Label, board.Outputs[5].Toy), Is.EqualTo(("1:-6", "", "")));
+			Assert.That(board.Toys.Select(t => t.Label), Does.Contain("Shaker"), "a toy on no output can be given one again");
+			Assert.That(Pulse(host, "1:-6").Message, Does.Contain("Nothing drives output 6"));
+			Assert.That(native.Calls, Is.Empty, "nothing is opened for it");
+			Assert.That(Assign(host, "1:-6", null).Message, Does.StartWith("Output 6 drives nothing already."), "nothing to change");
+
+			// a toy on no output: what its new output had drives nothing
+			result = Assign(host, "1:2", "p6");
+			Assert.That(result.Success, Is.True, result.Message);
+			outputs = Board(host).Outputs;
+			Assert.That((outputs[1].Label, outputs[1].Id), Is.EqualTo(("Shaker", "1:6")));
+			Assert.That(outputs[5].Id, Is.EqualTo("1:-6"));
+
+			// an RGB toy takes three outputs, and splits none
+			Assert.That(Assign(host, "1:31", "p3").Message, Does.Contain("three outputs in a row"));
+			Assert.That(Assign(host, "1:4", "p6").Message, Does.Contain("would split Flasher"));
+			result = Assign(host, "1:20", "p3");
+			Assert.That(result.Success, Is.True, result.Message);
+			outputs = Board(host).Outputs;
+			Assert.That(outputs.Skip(19).Take(3).Select(o => (o.Label, o.Channel)), Is.EqualTo(new[] {
+				("Flasher", PluginOutputChannel.Red), ("Flasher", PluginOutputChannel.Green), ("Flasher", PluginOutputChannel.Blue) }));
+			Assert.That(Assign(host, "1:4", null).Message, Does.StartWith("Outputs 20, 21, 22 drive nothing now: Flasher is on no output."));
+			Assert.That(Assign(host, "1:1", "p9").Success, Is.False, "no such toy");
+
+			// games get the outputs that drive nothing as -1
+			Assert.That(Pulse(host, "1:6").Success, Is.True);
+			Assert.That(native.Calls.Single(c => c.StartsWith("map:1:")), Does.Contain("-1"));
+
+			var reset = RunAction(host, "reset-wiring");
+			Assert.That(reset.Success, Is.True, reset.Message);
+			Assert.That(Board(host).Outputs.Take(6).Select(o => o.Label), Is.EqualTo(new[] { "Knocker", "", "Flasher", "Flasher", "Flasher", "Shaker" }));
+		}
+
+		[Test]
+		public void AnOutputIsGivenANewToy()
+		{
+			var host = Host();
+			host.Import(366, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			var result = AddToy(host, "1:2", " Gear motor ");
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Output 2 drives Gear motor now; no configuration drives it yet. Shaker is on no output now."));
+			var board = Board(host);
+			Assert.That(board.Outputs.Count, Is.EqualTo(32), "the new toy's port stretches no board");
+			Assert.That((board.Outputs[1].Label, board.Outputs[1].Note, board.Outputs[1].Id), Is.EqualTo(("Gear motor", "", "1:" + DofToyNames.FirstPort)));
+			Assert.That(board.Toys.Select(t => (t.Id, t.Label)), Is.EqualTo(new[] { ("p1", "Knocker"), ("p2", "Shaker"), ("p" + DofToyNames.FirstPort, "Gear motor") }));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Is.True, "kept with the configurations");
+
+			Assert.That(AddToy(host, "1:5", "gear MOTOR").Message, Does.Contain("has Gear motor already"));
+			Assert.That(AddToy(host, "1:5", "  ").Success, Is.False);
+
+			// kept across imports, and on no output after the wiring is undone, where it drives nothing
+			host.Import(366, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			Assert.That(Board(host).Outputs[1].Label, Is.EqualTo("Gear motor"));
+			Assert.That(RunAction(host, "reset-wiring").Success, Is.True);
+			board = Board(host);
+			Assert.That(board.Outputs[1].Label, Is.EqualTo("Shaker"));
+			Assert.That(board.Toys.Select(t => t.Label), Does.Contain("Gear motor"));
+			// back on an output; what it displaces goes on no output, not off the board where the toy was
+			var back = Assign(host, "1:5", "p" + DofToyNames.FirstPort);
+			Assert.That(back.Success, Is.True, back.Message);
+			Assert.That(Board(host).Outputs.Count, Is.EqualTo(32));
+			Assert.That(Board(host).Toys.Select(t => t.Label), Does.Contain("Shaker"));
+
+			// a configuration that came to use the toy's port takes it: its name is no longer the port's
+			var header = "\"Rom\",\"Knocker\",\"Shaker\"" + string.Concat(Enumerable.Repeat(",\"\"", DofToyNames.FirstPort - 3)) + ",\"Bell\"";
+			host.Import(366, "vpetest,S1", null, header);
+			Assert.That(Board(host).Toys.Select(t => t.Label), Does.Not.Contain("Gear motor"));
+		}
+
 		[Test]
 		public void TheSerialPortsFollowTheCabinet()
 		{
