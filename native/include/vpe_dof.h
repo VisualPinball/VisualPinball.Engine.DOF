@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /// Version of this ABI. Bumped on every incompatible change; the managed binding refuses a library with another one.
-#define VPE_DOF_ABI_VERSION 8
+#define VPE_DOF_ABI_VERSION 9
 
 enum vpe_dof_status
 {
@@ -45,6 +45,7 @@ enum vpe_dof_status
 	VPE_DOF_INVALID_ARGUMENT = 2,
 	VPE_DOF_INVALID_STATE = 3,
 	VPE_DOF_BUSY = 4,
+	VPE_DOF_NOT_SUPPORTED = 5,
 };
 
 enum vpe_dof_log_level
@@ -147,8 +148,18 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_gate_pending(vpe_dof* dof, int64_t gene
 
 /// Sets one port of an ini device (the N of directoutputconfigN.ini; 1 for directoutputconfig.ini) to a value, as the
 /// port test does. Runs on DOF's main thread and goes through the output gate. VPE_DOF_INVALID_ARGUMENT if the device
-/// or port does not exist, or the port names a toy (an LED strip or matrix) instead of a controller output.
+/// or port does not exist, or the port names a toy (an LED strip or matrix) instead of a controller output: see
+/// vpe_dof_test_toy.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t device, int32_t port, int32_t value);
+
+/// Lights the toy a port of an ini device names instead of a controller output, such as an LED strip, as the port test
+/// does: `value` (0 to 255) on a layer of its own above the layers of effects, and 0 clears it. A matrix toy, such as an
+/// LED strip, gets white at a quarter of `value` on every LED, so a whole strip does not overload its supply; an RGB toy
+/// gets white at `value` and a toy with one output `value`. Runs on DOF's main thread, whose cabinet update sends it, and
+/// goes through the output gate. `toy`, if given, gets "<type>|<name>" of the toy the port names, as vpe_dof_describe
+/// lists it, and is empty for another port. VPE_DOF_INVALID_ARGUMENT if the device or port does not exist or the port
+/// names no toy; VPE_DOF_NOT_SUPPORTED for a toy the test can't light, such as a LedWiz equivalent.
+VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, int32_t port, int32_t value, char* toy, int32_t toy_size);
 
 /// Routes the ports of an ini device (the N of directoutputconfigN.ini) to other outputs of its LedWiz equivalent, for
 /// cabling that differs from the configuration: port i + 1 drives the output port targets[i] drives in the cabinet, its
@@ -161,8 +172,9 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_set_output_map(vpe_dof* dof, int32_t de
 
 /// After init: lists "controller|<type>|<name>|<outputs>" and "toy|<type>|<name>" lines describing the cabinet, and a
 /// "device|<number>|<ports>" line for each LedWiz equivalent, which vpe_dof_test_output sets: a character per port from 1,
-/// 'o' for one that drives a controller output, 't' for one that names a toy, such as an LED strip, and '-' for one that
-/// drives nothing; up to port 4096, followed by a '+' if the device has ports beyond.
+/// 'o' for one that drives a controller output, 't' for one that names a toy, such as an LED strip, which
+/// vpe_dof_test_toy lights, and '-' for one that drives nothing; up to port 4096, followed by a '+' if the device has
+/// ports beyond.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_describe(vpe_dof* dof, vpe_dof_string_fn callback, void* user);
 
 /// Lists the table rows of the ini files libdof finds under `base_path` for `table_file` as "<device>|<rom>" lines,

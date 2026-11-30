@@ -113,7 +113,7 @@ namespace VisualPinball.Engine.DOF.Player
 		internal static string Id(int device, int port) => device + ":" + port;
 
 		/// <summary>
-		/// Opens DOF dark and waits until every unit confirmed it, sets the port, opens the gate for
+		/// Opens DOF dark and waits until every unit confirmed it, sets the port (or lights the toy it names), opens the gate for
 		/// <paramref name="duration"/> and closes it again before the port is turned off and DOF finishes. Runs on the
 		/// calling thread and blocks; call it from a worker.
 		/// </summary>
@@ -140,9 +140,9 @@ namespace VisualPinball.Engine.DOF.Player
 					return (false, $"{Units(dark.Units, "DOF")} did not confirm within {confirmTimeout.TotalSeconds:0.#} s that {Their(dark.Units)} outputs "
 						+ "are off, so nothing was turned on: a controller that is still connecting could run its own test.");
 				}
+				var devices = Devices(native);
 				if (dark.State.Written == 0) {
 					// most likely the board of the device isn't there; DOF says so before the gate would open
-					var devices = Devices(native);
 					if (devices != null && !devices.Any(d => d.Number == device)) {
 						return (false, NotSettable(devices, dark.HasCabinet, device, port, output));
 					}
@@ -150,11 +150,17 @@ namespace VisualPinball.Engine.DOF.Player
 						? $"No controller can send the pulse: {Units(dark.Units, "every controller")} failed, so nothing was turned on."
 						: "No controller took part, so nothing was turned on.");
 				}
-				var status = native.TestOutput(device, port, 255);
+				// A port that names a toy, such as an LED strip, lights the toy instead of a controller output.
+				var isToy = devices != null && devices.Any(d => d.Number == device && d.KindOf(port) == DofPortKind.Toy);
+				DofToy toy = default;
+				var status = isToy ? native.TestToy(device, port, 255, out toy) : native.TestOutput(device, port, 255);
 				if (status != DofStatus.Ok) {
+					if (status == DofStatus.NotSupported) {
+						return (false, $"On device {device}, {What(port, output)} names {ToyName(toy)}, which a test can't light.");
+					}
 					return (false, status == DofStatus.InvalidArgument
-						? NotSettable(Devices(native), dark.HasCabinet, device, port, output)
-						: $"DOF could not set output {output} of device {device} ({status}).");
+						? NotSettable(devices, dark.HasCabinet, device, port, output)
+						: $"DOF could not {(isToy ? "light the toy on" : "set")} output {output} of device {device} ({status}).");
 				}
 				if (cancellation.IsCancellationRequested) {
 					return (false, Cancelled);
@@ -164,13 +170,26 @@ namespace VisualPinball.Engine.DOF.Player
 				var cancelled = cancellation.WaitHandle.WaitOne(duration);
 				native.SetOutputGate(false);
 				var open = watch.Elapsed;
-				native.TestOutput(device, port, 0);
+				if (isToy) {
+					native.TestToy(device, port, 0, out _);
+				} else {
+					native.TestOutput(device, port, 0);
+				}
 				// The units that wrote the opening. Which of them drives the tested port is not known, so this counts the
 				// controllers that wrote the open gate, not that the port got the pulse; and a write can land after the count.
 				var wrote = opening >= 0 ? native.GetGateState(opening).Written : 0;
 				var failed = dark.State.Failed > 0 ? $" {Units(dark.Units, "A controller")} failed and took no part." : string.Empty;
 				// The times are the gate's, as requested: a controller writes the opening a little later and, when the
 				// gate closes early, maybe not at all.
+				if (isToy) {
+					var lit = $"{ToyName(toy)} on output {output} of device {device}";
+					if (cancelled) {
+						return (false, $"Cancelled after {open.TotalSeconds:0.##} s: {lit} was to be lit for {duration.TotalSeconds:0.##} s.{failed}");
+					}
+					return wrote > 0
+						? (true, $"Lit {lit} for {duration.TotalSeconds:0.##} s: {Controllers(wrote)} acknowledged the gate opening.{failed}")
+						: (false, $"Requested to light {lit} for {duration.TotalSeconds:0.##} s, but no controller confirmed writing it.{failed}");
+				}
 				if (cancelled) {
 					return (false, $"Cancelled after {open.TotalSeconds:0.##} s: the pulse to output {output} of device {device} was requested for "
 						+ $"{duration.TotalSeconds:0.##} s.{failed}");
@@ -184,6 +203,30 @@ namespace VisualPinball.Engine.DOF.Player
 
 		private const string Cancelled = "Cancelled; nothing was turned on.";
 
+		/// <summary>A toy for a message, by its kind and name: "LED strip Matrix1".</summary>
+		internal static string ToyName(DofToy toy)
+		{
+			string kind;
+			switch (toy.Type) {
+				case "LedStrip": kind = "LED strip"; break;
+				case "RGBLed": kind = "RGB LED"; break;
+				case "RGBAToy": kind = "RGB toy"; break;
+				case "RGBAToyGroup": kind = "group of RGB toys"; break;
+				case "Lamp": kind = "lamp"; break;
+				case "Motor": kind = "motor"; break;
+				case "GearMotor": kind = "gear motor"; break;
+				case "Shaker": kind = "shaker"; break;
+				case "AnalogAlphaToyGroup": kind = "group of toys"; break;
+				case null:
+				case "":
+				case "AnalogAlphaToy": kind = "toy"; break;
+				default: kind = toy.Type; break;
+			}
+			return string.IsNullOrEmpty(toy.Name) ? kind : $"{kind} {toy.Name}";
+		}
+
+		private static string What(int port, int output) => output == port ? $"output {output}" : $"port {port} (wired to output {output})";
+
 		private static IReadOnlyList<DofDevicePorts> Devices(IDofTestNative native)
 		{
 			try {
@@ -194,14 +237,14 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>
-		/// Why DOF can't set a port: it has no such device, the device has fewer ports, or the port drives a toy or nothing.
+		/// Why DOF can't set a port: it has no such device, the device has fewer ports, or the port drives nothing.
 		/// </summary>
 		/// <param name="devices">The devices DOF set up; null if unknown.</param>
 		/// <param name="hasCabinet">Whether the configuration has a cabinet file, which sets up the devices.</param>
 		/// <param name="output">The output the port drives, as the page shows it.</param>
 		internal static string NotSettable(IReadOnlyList<DofDevicePorts> devices, bool hasCabinet, int device, int port, int output)
 		{
-			var what = output == port ? $"output {output}" : $"port {port} (wired to output {output})";
+			var what = What(port, output);
 			if (devices == null) {
 				return $"Device {device} has no {what} DOF can set.";
 			}
@@ -227,7 +270,7 @@ namespace VisualPinball.Engine.DOF.Player
 				return $"Device {device} goes up to {(output == port ? "output" : "port")} {ports.Value.Count}, so there is no {what}. A game can't fire it either.";
 			}
 			return ports.Value.KindOf(port) == DofPortKind.Toy
-				? $"On device {device}, {what} names a toy, such as an LED strip, which a test can't turn on directly."
+				? $"On device {device}, {what} names a toy DOF can't find."
 				: $"On device {device}, {what} is connected to no controller output. A game can't fire it either.";
 		}
 
@@ -433,6 +476,8 @@ namespace VisualPinball.Engine.DOF.Player
 		DofGateState GetGateState(long generation);
 		IReadOnlyList<string> GetGatePending(long generation);
 		DofStatus TestOutput(int device, int port, int value);
+		/// <summary>Lights the toy a port names (<see cref="DofInstance.TestToy"/>), and clears it with 0.</summary>
+		DofStatus TestToy(int device, int port, int value, out DofToy toy);
 		void Finish();
 	}
 
@@ -450,6 +495,7 @@ namespace VisualPinball.Engine.DOF.Player
 		public DofGateState GetGateState(long generation) => _instance.GetGateState(generation);
 		public IReadOnlyList<string> GetGatePending(long generation) => _instance.GetGatePending(generation);
 		public DofStatus TestOutput(int device, int port, int value) => _instance.TestOutput(device, port, value);
+		public DofStatus TestToy(int device, int port, int value, out DofToy toy) => _instance.TestToy(device, port, value, out toy);
 		public void Finish() => _instance.Finish();
 		public void Dispose() => _instance.Dispose();
 	}

@@ -171,7 +171,7 @@ namespace VisualPinball.Engine.DOF.Test
 		[Test]
 		public void ReportsAbiAndLibdofVersion()
 		{
-			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(8));
+			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(9));
 			Assert.That(DofLibrary.LibdofVersion, Does.Match(@"^\d+\.\d+\.\d+"));
 		}
 
@@ -472,6 +472,57 @@ namespace VisualPinball.Engine.DOF.Test
 			ExpectFrameAfter(unit.Universe, closing + 1, "a frame after the port test");
 			Assert.That(FramesBetween(unit.Universe, closing).All(f => f[6] == 0 && f[5] == 0), Is.True, "port test is gated");
 			dof.Finish();
+		}
+
+		[Test]
+		public void PortTestLightsTheToyAPortNames()
+		{
+			var unit = Unit("ArtNetA");
+			var strip = Unit("ArtNetStrip");
+			strip.Ports = false;
+			// port 9 names an LED strip of 4 x 2 LEDs on a controller of its own, port 10 the equivalent itself, which no test lights
+			using var config = new TestConfig().GlobalConfig()
+				.Cabinet(8, new Dictionary<int, string> { [9] = "Matrix1", [10] = "LedWizEquivalent 1" }, TestConfig.LedStrip("Matrix1", strip, 4, 2), unit, strip);
+			using var dof = DofInstance.Create(config.Root);
+			// as the port test runs DOF: dark, without connect tests and without a table
+			dof.SetOutputGate(false);
+			dof.SetConnectTests(false);
+			dof.Init(null, null);
+			var cabinet = dof.Describe();
+			Assert.That(cabinet.Devices.Single().KindOf(9), Is.EqualTo(DofPortKind.Toy));
+			Assert.That(cabinet.Toys.Select(t => (t.Type, t.Name)), Does.Contain(("LedStrip", "Matrix1")));
+
+			Assert.That(dof.TestToy(1, 9, 255, out var toy), Is.EqualTo(DofStatus.Ok));
+			Assert.That((toy.Type, toy.Name), Is.EqualTo(("LedStrip", "Matrix1")));
+			// DOF's main thread runs the test before a closing requested after it
+			WaitSettled(dof, dof.SetOutputGate(false));
+			ExpectFrameAfter(strip.Universe, 0, "a frame of the strip while closed");
+			var opening = _capture.Mark(strip.Universe);
+			Assert.That(FramesBetween(strip.Universe, 0, opening).All(f => f.All(v => v == 0)), Is.True, "the strip stays dark while the gate is closed");
+
+			Assert.That(WaitSettled(dof, dof.SetOutputGate(true)).Written, Is.GreaterThanOrEqualTo(1));
+			var lit = ExpectIndex(strip.Universe, f => f.Take(24).All(v => v == 64), "every LED of the strip in dim white", opening);
+			Assert.That(_capture.Frames(strip.Universe)[lit].Skip(24).All(v => v == 0), Is.True, "nothing past the strip's LEDs");
+			Assert.That(_capture.Frames(unit.Universe).All(f => f.Take(8).All(v => v == 0)), Is.True, "no controller output");
+
+			WaitSettled(dof, dof.SetOutputGate(false));
+			ExpectIndex(strip.Universe, f => f.All(v => v == 0), "the strip dark once the gate closed", lit + 1);
+			Assert.That(dof.TestToy(1, 9, 0, out _), Is.EqualTo(DofStatus.Ok));
+			// cleared before the gate opens again: the strip shows nothing
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var cleared = _capture.Mark(strip.Universe);
+			ExpectFrameAfter(strip.Universe, cleared, "a frame of the strip after it was cleared");
+			Assert.That(FramesBetween(strip.Universe, cleared).All(f => f.All(v => v == 0)), Is.True, "a cleared strip is dark");
+
+			Assert.That(dof.TestToy(1, 10, 255, out toy), Is.EqualTo(DofStatus.NotSupported), "a toy a test can't light");
+			Assert.That((toy.Type, toy.Name), Is.EqualTo(("LedWizEquivalent", "LedWizEquivalent 1")));
+			Assert.That(dof.TestToy(1, 1, 255, out toy), Is.EqualTo(DofStatus.InvalidArgument), "a port that drives a controller output");
+			Assert.That(toy.Name, Is.Null);
+			Assert.That(dof.TestToy(1, 99, 255, out _), Is.EqualTo(DofStatus.InvalidArgument), "unknown port");
+			Assert.That(dof.TestToy(2, 9, 255, out _), Is.EqualTo(DofStatus.InvalidArgument), "unknown device");
+			Assert.That(dof.TestOutput(1, 9, 255), Is.EqualTo(DofStatus.InvalidArgument), "the output test doesn't set a toy");
+			dof.Finish();
+			Assert.That(dof.TestToy(1, 9, 255, out _), Is.EqualTo(DofStatus.InvalidState), "after finish");
 		}
 
 		[Test]

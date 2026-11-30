@@ -8,6 +8,7 @@
 
 #include "vpe_dof.h"
 #include "vpe_dof_text.h"
+#include "vpe_dof_toys.h"
 
 #include <algorithm>
 #include <atomic>
@@ -747,6 +748,47 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 			return VPE_DOF_INVALID_ARGUMENT;
 		uint8_t v = static_cast<uint8_t>(std::clamp<int32_t>(value, 0, 255));
 		return dof->pinball->Post([output, v]() { output->SetOutput(v); }) ? VPE_DOF_OK : VPE_DOF_INVALID_STATE;
+	}
+	catch (...)
+	{
+		return VPE_DOF_ERROR;
+	}
+}
+
+VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, int32_t port, int32_t value, char* toy, int32_t toy_size)
+{
+	WriteError(toy, toy_size, "");
+	if (!IsRunning(dof))
+		return VPE_DOF_INVALID_STATE;
+	try
+	{
+		DOF::Cabinet* cabinet = dof->pinball->GetCabinet();
+		DOF::ToyList* toys = cabinet ? cabinet->GetToys() : nullptr;
+		if (!toys)
+			return VPE_DOF_INVALID_ARGUMENT;
+		// The toy vpe_dof_describe reports as 't': on the first equivalent of the number, the first output of the port, and
+		// the first toy of its name. The cabinet's toys and their outputs are fixed after init.
+		const DOF::LedWizEquivalentOutput* output = nullptr;
+		for (DOF::IToy* other : *toys)
+		{
+			auto* lwe = dynamic_cast<DOF::LedWizEquivalent*>(other);
+			if (lwe && lwe->GetLedWizNumber() == device)
+			{
+				output = lwe->GetOutputs().FindByNumber(port);
+				break;
+			}
+		}
+		// a port that drives a controller output is set with vpe_dof_test_output
+		if (!output || output->GetOutput() || output->GetOutputName().empty())
+			return VPE_DOF_INVALID_ARGUMENT;
+		DOF::IToy* target = toys->FindByName(output->GetOutputName());
+		if (!target)
+			return VPE_DOF_INVALID_ARGUMENT;
+		WriteError(toy, toy_size, (Sanitize(TypeName(*target)) + "|" + Sanitize(target->GetName())).c_str());
+		if (vpe_dof_toys::KindOf(target) == vpe_dof_toys::Kind::None)
+			return VPE_DOF_NOT_SUPPORTED;
+		const int v = std::clamp<int32_t>(value, 0, 255);
+		return dof->pinball->Post([target, v]() { vpe_dof_toys::Light(target, v); }) ? VPE_DOF_OK : VPE_DOF_INVALID_STATE;
 	}
 	catch (...)
 	{

@@ -35,6 +35,10 @@
 #include "cab/schedules/ScheduledSettings.h"
 #include "cab/toys/IMatrixToy.h"
 #include "cab/toys/ToyList.h"
+#include "cab/toys/hardware/LedStrip.h"
+#include "cab/toys/layer/AnalogAlphaToy.h"
+#include "cab/toys/layer/RGBAToy.h"
+#include "cab/toys/lwequivalent/LedWizEquivalent.h"
 #include "DOF/Config.h"
 #include "fx/EffectBase.h"
 #include "fx/EffectList.h"
@@ -64,6 +68,7 @@
 #endif
 
 #include "../src/vpe_dof_text.h"
+#include "../src/vpe_dof_toys.h"
 
 using namespace DOF;
 
@@ -205,6 +210,90 @@ void MatrixEffectWhoseToyFailsIsFinished()
 	}
 	CHECK(failed, "the effect whose toy fails does not start");
 	table.Finish();
+}
+
+bool IsColor(const RGBAColor& color, int red, int green, int blue, int alpha)
+{
+	return color.GetRed() == red && color.GetGreen() == green && color.GetBlue() == blue && color.GetAlpha() == alpha;
+}
+
+// The port test lights a toy on a layer above the ones of effects, and clearing it gives back what they set.
+void PortTestLightsEveryKindOfToy()
+{
+	using vpe_dof_toys::TestLayer;
+	const int dim = vpe_dof_toys::MatrixTestLevel;
+
+	RGBAToy rgb;
+	Output red, green, blue;
+	rgb.SetRedOutput(&red);
+	rgb.SetGreenOutput(&green);
+	rgb.SetBlueOutput(&blue);
+	rgb.GetLayers().GetOrCreateLayer(1, 1)[0] = RGBAColor(255, 0, 0, 255);
+	CHECK(vpe_dof_toys::Light(&rgb, 255), "an RGB toy can be lit");
+	rgb.UpdateOutputs();
+	CHECK(red.GetOutput() == 255 && green.GetOutput() == 255 && blue.GetOutput() == 255, "an RGB toy shows white over an effect");
+	vpe_dof_toys::Light(&rgb, 0);
+	rgb.UpdateOutputs();
+	CHECK(red.GetOutput() == 255 && green.GetOutput() == 0 && blue.GetOutput() == 0, "a cleared RGB toy shows the effect again");
+
+	AnalogAlphaToy lamp;
+	Output output;
+	lamp.SetOutput(&output);
+	CHECK(vpe_dof_toys::Light(&lamp, 200), "a toy with one output can be lit");
+	lamp.UpdateOutputs();
+	CHECK(output.GetOutput() == 200, "a toy with one output gets the value");
+	vpe_dof_toys::Light(&lamp, 0);
+	lamp.UpdateOutputs();
+	CHECK(output.GetOutput() == 0, "a cleared toy with one output is off");
+
+	LedStrip strip;
+	strip.SetWidth(3);
+	strip.SetHeight(2);
+	CHECK(vpe_dof_toys::Light(&strip, 255), "an LED strip can be lit");
+	bool dimWhite = true;
+	for (int y = 0; y < 2; y++)
+	{
+		for (int x = 0; x < 3; x++)
+			dimWhite &= IsColor(strip.GetElement(TestLayer, x, y), dim, dim, dim, 255);
+	}
+	CHECK(dimWhite, "every LED of a strip gets dim white");
+	vpe_dof_toys::Light(&strip, 0);
+	bool clear = strip.GetLayers().GetLayer(TestLayer) != nullptr;
+	for (int y = 0; y < 2; y++)
+	{
+		for (int x = 0; x < 3; x++)
+			clear &= strip.GetElement(TestLayer, x, y).GetAlpha() == 0;
+	}
+	// a strip without a layer sends nothing, so it would stay lit
+	CHECK(clear, "a cleared strip keeps its layer, transparent");
+
+	// Groups pass the layer on to their toys at once, whichever updates first.
+	Pinball pinball;
+	ToyList* toys = pinball.GetCabinet()->GetToys();
+	RGBAToy* first = new RGBAToy();
+	first->SetName("first");
+	toys->AddToy(first);
+	AnalogAlphaToy* second = new AnalogAlphaToy();
+	second->SetName("second");
+	toys->AddToy(second);
+	RGBAToyGroup* colors = new RGBAToyGroup();
+	colors->SetName("colors");
+	colors->SetToyNames({ { "first" } });
+	toys->AddToy(colors);
+	colors->Init(pinball.GetCabinet());
+	AnalogAlphaToyGroup* values = new AnalogAlphaToyGroup();
+	values->SetName("values");
+	values->SetToyNames({ { "second" } });
+	toys->AddToy(values);
+	values->Init(pinball.GetCabinet());
+	CHECK(vpe_dof_toys::Light(colors, 255) && vpe_dof_toys::Light(values, 255), "groups can be lit");
+	RGBAColor* firstLayer = first->GetLayers().GetLayer(TestLayer, 1);
+	AnalogAlpha* secondLayer = second->GetLayers().GetLayer(TestLayer, 1);
+	CHECK(firstLayer && IsColor(firstLayer[0], dim, dim, dim, 255), "a group of RGB toys passes dim white on");
+	CHECK(secondLayer && secondLayer[0].GetValue() == 255 && secondLayer[0].GetAlpha() == 255, "a group of toys with one output passes the value on");
+
+	LedWizEquivalent lwe;
+	CHECK(vpe_dof_toys::KindOf(&lwe) == vpe_dof_toys::Kind::None && !vpe_dof_toys::Light(&lwe, 255), "a LedWiz equivalent can't be lit");
 }
 
 // The names GetPending returns are the units GetState counts as pending or failed.
@@ -1971,6 +2060,7 @@ int main()
 	StartWatchdog(timeout && std::atoi(timeout) > 0 ? std::atoi(timeout) : 120);
 	EffectsThatNeverStartedAreNotFinished();
 	MatrixEffectWhoseToyFailsIsFinished();
+	PortTestLightsEveryKindOfToy();
 	UntouchedUnitsAreCountedApart();
 	LatchOvertakesAQueuedOpening();
 	OpeningReservedBeforeALatchIsSuperseded();

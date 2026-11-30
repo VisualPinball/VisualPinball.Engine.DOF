@@ -292,7 +292,9 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
 			host.Import(371, "vpetest,S1", null, "\"Rom\",\"Flasher\"");
 			Assert.That(Pulse(host, "1:1").Success, Is.True);
-			Assert.That(Pulse(host, "1:6").Message, Is.EqualTo("On device 1, output 6 names a toy, such as an LED strip, which a test can't turn on directly."));
+			native.Toy = new DofToy("LedWizEquivalent", "LedWizEquivalent 1");
+			native.ToyStatus = DofStatus.NotSupported;
+			Assert.That(Pulse(host, "1:6").Message, Is.EqualTo("On device 1, output 6 names LedWizEquivalent LedWizEquivalent 1, which a test can't light."));
 			Assert.That(Pulse(host, "1:7").Message, Is.EqualTo("On device 1, output 7 is connected to no controller output. A game can't fire it either."));
 			Assert.That(Pulse(host, "1:9").Message, Is.EqualTo("Device 1 goes up to output 7, so there is no output 9. A game can't fire it either."));
 			native.Ports = new DofDevicePorts[0];
@@ -313,6 +315,37 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 				Is.EqualTo("Device 51 goes up to port 16, so there is no port 22 (wired to output 5). A game can't fire it either."));
 			Assert.That(DofPortTest.NotSettable(null, false, 51, 22, 22), Is.EqualTo("Device 51 has no output 22 DOF can set."), "DOF couldn't say");
 			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, "ooooooo+") }, false, 51, 8, 8), Is.EqualTo("Device 51 has no output 8 DOF can set."), "nor past what it describes");
+		}
+
+		[Test]
+		public void LightsTheToyAPortNames()
+		{
+			var native = new RecordingTestNative { Ports = new[] { new DofDevicePorts(1, "ooooot-") } };
+			var host = Host();
+			host.Factory.TestNativeFactory = _ => native;
+			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
+			host.Import(372, "vpetest,S1", null, "\"Rom\",\"Flasher\"");
+			var result = Pulse(host, "1:6");
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(native.Calls, Is.EqualTo(new[] { "gate:closed", "connect-tests:off", "init", "gate:closed", "confirmed", "toy 1:6=255", "gate:open", "gate:closed", "toy 1:6=0", "finish", "dispose" }),
+				"the toy is lit and cleared where an output would be set, with the same gate");
+			Assert.That(result.Message, Is.EqualTo("Lit LED strip Matrix1 on output 6 of device 1 for 0.02 s: 1 controller acknowledged the gate opening."));
+
+			native.Calls.Clear();
+			Assert.That(Pulse(host, "1:1").Success, Is.True);
+			Assert.That(native.Calls, Does.Contain("1:1=255").And.Not.Contain("toy 1:1=255"), "a port that drives an output still sets it");
+
+			native.SendsOpening = false;
+			result = Pulse(host, "1:6");
+			Assert.That(result.Success, Is.False);
+			Assert.That(result.Message, Is.EqualTo("Requested to light LED strip Matrix1 on output 6 of device 1 for 0.02 s, but no controller confirmed writing it."));
+			native.SendsOpening = true;
+
+			Assert.That(DofPortTest.ToyName(new DofToy("RGBLed", "Flasher")), Is.EqualTo("RGB LED Flasher"));
+			Assert.That(DofPortTest.ToyName(new DofToy("Shaker", "")), Is.EqualTo("shaker"));
+			Assert.That(DofPortTest.ToyName(new DofToy("SomeToy", "Topper")), Is.EqualTo("SomeToy Topper"), "a type without a name of its own");
+			Assert.That(DofPortTest.ToyName(default), Is.EqualTo("toy"));
+			AssertDofIsFree("released after the test");
 		}
 
 		[Test]
@@ -1071,6 +1104,21 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 		public IReadOnlyList<string> GetGatePending(long generation)
 			=> (ConfirmAfter >= 0 && _polls > ConfirmAfter ? new string[0] : Units).Concat(FailedUnits).ToList();
+		/// <summary>The toy a port that names one names, and what lighting it returns.</summary>
+		public DofToy Toy = new DofToy("LedStrip", "Matrix1");
+		public DofStatus ToyStatus = DofStatus.Ok;
+		public DofStatus TestToy(int device, int port, int value, out DofToy toy)
+		{
+			Calls.Add($"toy {device}:{port}={value}");
+			toy = default;
+			foreach (var d in Ports ?? new DofDevicePorts[0]) {
+				if (d.Number == device && d.KindOf(port) == DofPortKind.Toy) {
+					toy = Toy;
+					return ToyStatus;
+				}
+			}
+			return DofStatus.InvalidArgument;
+		}
 		public DofStatus TestOutput(int device, int port, int value)
 		{
 			Calls.Add($"{device}:{port}={value}");
