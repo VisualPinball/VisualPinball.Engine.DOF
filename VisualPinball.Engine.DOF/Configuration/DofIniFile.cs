@@ -281,7 +281,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		#region As libdof reads the rows
 
 		/// <summary>The <c>[Variables DOF]</c> section: <c>name=value</c> per line, the last of a name counting.</summary>
-		private static IReadOnlyList<KeyValuePair<string, string>> Variables(IEnumerable<string> lines)
+		internal static IReadOnlyList<KeyValuePair<string, string>> Variables(IEnumerable<string> lines)
 		{
 			var variables = new List<KeyValuePair<string, string>>();
 			foreach (var line in lines) {
@@ -299,7 +299,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// The <c>[TableVariables]</c> section: <c>rom,name=value/name={value with /}</c> per line, the first of a name counting
 		/// (libdof's TableVariablesDictionary).
 		/// </summary>
-		private static IReadOnlyDictionary<string, List<KeyValuePair<string, string>>> TableVariables(IEnumerable<string> lines)
+		internal static IReadOnlyDictionary<string, List<KeyValuePair<string, string>>> TableVariables(IEnumerable<string> lines)
 		{
 			var tables = new Dictionary<string, List<KeyValuePair<string, string>>>(StringComparer.Ordinal);
 			foreach (var line in lines) {
@@ -354,7 +354,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 
 		/// <summary>The row with the variables of its ROM replaced, then the global ones, each named with or without its <c>@</c>s.</summary>
-		private static string Resolve(string row, IReadOnlyList<KeyValuePair<string, string>> variables,
+		internal static string Resolve(string row, IReadOnlyList<KeyValuePair<string, string>> variables,
 			IReadOnlyDictionary<string, List<KeyValuePair<string, string>>> tableVariables)
 		{
 			var d = row.Trim();
@@ -408,7 +408,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			=> (name.StartsWith("@", StringComparison.Ordinal) ? "" : "@") + name + (name.EndsWith("@", StringComparison.Ordinal) ? "" : "@");
 
 		/// <summary>Splits at a separator outside of brackets, as libdof splits a row into columns and a column into settings.</summary>
-		private static List<string> Split(string data, char separator)
+		internal static List<string> Split(string data, char separator)
 		{
 			var parts = new List<string>();
 			int brackets = 0, start = 0;

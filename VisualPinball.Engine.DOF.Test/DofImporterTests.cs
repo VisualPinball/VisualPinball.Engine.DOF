@@ -751,5 +751,53 @@ namespace VisualPinball.Engine.DOF.Test
 				Assert.That(DofPaths.IsAscii(global.Element(element).Value), Is.True, global.Element(element).Value);
 			}
 		}
+
+		[Test]
+		public void BuildsAGameCopyWithTheUsersTriggers()
+		{
+			Accepted(_importer.Import(Zip("config.zip", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni),
+				("DirectOutputShapes.xml", Shapes), ("DirectOutputShapes.png", "png"))));
+			var revision = _store.Active;
+			var catalog = DofCatalog.Load(revision);
+			var problems = new List<string>();
+			Assert.That(DofGameConfig.Build(revision, catalog, _store.Root, catalog.Match("afm_113b"), DofGameTriggers.None.With("t2", 1, 2, "S9"), problems),
+				Is.Null, "another game's triggers leave the revision to the game");
+
+			var triggers = DofGameTriggers.None.With("afm", 1, 2, "S7 500").With("afm", 51, 3, "L9").With("afm", 1, 1, "");
+			var basePath = DofGameConfig.Build(revision, catalog, _store.Root, catalog.Match("afm_113b"), triggers, problems);
+			Assert.That(problems, Is.Empty);
+			var config = Path.Combine(basePath, DofRevision.ConfigFolder);
+			Assert.That(File.ReadAllText(Path.Combine(config, "directoutputconfig.ini")), Does.Contain("\r\nafm,0,S7 500\r\nt2,S3,0\r\n"));
+			Assert.That(File.ReadAllText(Path.Combine(config, "directoutputconfig51.ini")), Does.Contain("\r\nafm,L5,0,L9\r\n"), "0s up to the toy");
+			Assert.That(File.ReadAllText(Path.Combine(revision.ConfigDir, "directoutputconfig.ini")), Does.Contain("afm,S1,S2"), "the revision as it was imported");
+			Assert.That(File.Exists(Path.Combine(config, "DirectOutputShapes.png")), Is.True);
+			var global = XDocument.Load(Path.Combine(config, DofGlobalConfig.FileName)).Root;
+			Assert.That(global.Element("IniFilesPath").Value, Is.EqualTo(DofPaths.ToNative(config)));
+			Assert.That(global.Element("ShapeDefinitionFilePattern").Value, Is.EqualTo(Path.Combine(DofPaths.ToNative(config), "DirectOutputShapes.xml")));
+
+			// libdof runs with it, confined to the copy
+			using (var dof = DofInstance.Create(basePath)) {
+				dof.Init(null, "afm_113b");
+				dof.Finish();
+			}
+
+			// a row that changed since: what can't be made is said, the rest is made
+			triggers = DofGameTriggers.None.With("afm", 1, 2, "S7").With("afm", 51, 2, "L1");
+			File.WriteAllText(Path.Combine(revision.ConfigDir, "directoutputconfig51.ini"), Header + "afm,L5 Red\r\n");
+			basePath = DofGameConfig.Build(revision, DofCatalog.Load(revision), _store.Root, catalog.Match("afm"), triggers, problems);
+			Assert.That(problems, NUnit.Framework.Has.Count.EqualTo(1));
+			Assert.That(problems[0], Does.Contain("Device 51, port 2"));
+			Assert.That(File.ReadAllText(Path.Combine(basePath, DofRevision.ConfigFolder, "directoutputconfig.ini")), Does.Contain("afm,S1,S7"));
+			// a toy an import made an RGB one fires in white; a colour on a toy of one output is said and left out
+			triggers = DofGameTriggers.None.With("afm", 51, 1, "L1").With("afm", 1, 2, "S7 Red").With("afm", 51, 2, "L2");
+			problems.Clear();
+			basePath = DofGameConfig.Build(revision, DofCatalog.Load(revision), _store.Root, catalog.Match("afm"), triggers, problems);
+			Assert.That(File.ReadAllText(Path.Combine(basePath, DofRevision.ConfigFolder, "directoutputconfig51.ini")), Does.Contain("\r\nafm,L1 #FFFFFF\r\n"));
+			Assert.That(problems, NUnit.Framework.Has.Count.EqualTo(2), string.Join("\n", problems));
+			Assert.That(problems, NUnit.Framework.Has.Some.Contains("Device 1, port 2").And.Some.Contains("takes one output"));
+			Assert.That(problems, NUnit.Framework.Has.Some.Contains("Device 51, port 2").And.Some.Contains("part of an RGB toy"), "its green is changed with the toy");
+			DofGameConfig.Delete(_store.Root);
+			Assert.That(Directory.Exists(basePath), Is.False);
+		}
 	}
 }

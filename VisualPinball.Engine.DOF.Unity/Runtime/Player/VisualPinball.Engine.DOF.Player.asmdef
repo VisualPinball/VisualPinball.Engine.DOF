@@ -4,6 +4,7 @@
 	"references": [
 		"VisualPinball.Plugins",
 		"VisualPinball.Unity",
+		"VisualPinball.Engine",
 		"VisualPinball.Engine.DOF.Unity",
 		"Newtonsoft.Json"
 	],
