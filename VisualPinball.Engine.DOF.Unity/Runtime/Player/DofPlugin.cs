@@ -448,7 +448,7 @@ namespace VisualPinball.Engine.DOF.Player
 					_application.Logger.Info("DOF fires the toys with the triggers you changed for this game.");
 				}
 				return basePath;
-			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Xml.XmlException || e is FormatException) {
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Xml.XmlException || e is FormatException || e is DofException) {
 				_application.Logger.Warn("The triggers you changed for this game could not be applied; DOF uses the configuration as it is.", e);
 				return null;
 			}

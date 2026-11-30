@@ -118,6 +118,11 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(text, Does.Contain("\r\nafm,E101 Red,0,0,0,S6\r\nt2,"), "the row in place, its line ending kept");
 			Assert.That(text, Does.Contain("\r\nafm,S9\r\n"), "the second row of the ROM, which libdof skips, as it was");
 			Assert.That(DofIniRow.Parse(text, "afm").SettingOf(7, 1), Is.EqualTo("S6"));
+
+			const string old = "[Config DOF]\rafm,S1\rt2,S2\r";
+			var mac = DofIniRow.Parse(old, "afm");
+			Assert.That(mac.SettingOf(1, 1), Is.EqualTo("S1"), "lines that end with \\r alone, as libdof reads them");
+			Assert.That(mac.With(1, 1, "S7", out _).ReplaceIn(old), Is.EqualTo("[Config DOF]\rafm,S7\rt2,S2\r"));
 		}
 
 		[Test]
