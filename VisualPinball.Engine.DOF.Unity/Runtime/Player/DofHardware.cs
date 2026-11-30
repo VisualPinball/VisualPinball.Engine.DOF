@@ -186,9 +186,11 @@ namespace VisualPinball.Engine.DOF.Player
 					if (cancelled) {
 						return (false, $"Cancelled after {open.TotalSeconds:0.##} s: {lit} was to be lit for {duration.TotalSeconds:0.##} s.{failed}");
 					}
+					// as for a port: which controller drives the toy is not known, so this counts every one that wrote the opening
+					var requestedLight = $"Requested to light {lit} for {duration.TotalSeconds:0.##} s";
 					return wrote > 0
-						? (true, $"Lit {lit} for {duration.TotalSeconds:0.##} s: {Controllers(wrote)} acknowledged the gate opening.{failed}")
-						: (false, $"Requested to light {lit} for {duration.TotalSeconds:0.##} s, but no controller confirmed writing it.{failed}");
+						? (true, $"{requestedLight}: {Controllers(wrote)} acknowledged the gate opening. Delivery to the toy is unconfirmed.{failed}")
+						: (false, $"{requestedLight}, but no controller confirmed writing it.{failed}");
 				}
 				if (cancelled) {
 					return (false, $"Cancelled after {open.TotalSeconds:0.##} s: the pulse to output {output} of device {device} was requested for "

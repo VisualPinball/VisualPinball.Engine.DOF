@@ -329,7 +329,16 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(result.Success, Is.True, result.Message);
 			Assert.That(native.Calls, Is.EqualTo(new[] { "gate:closed", "connect-tests:off", "init", "gate:closed", "confirmed", "toy 1:6=255", "gate:open", "gate:closed", "toy 1:6=0", "finish", "dispose" }),
 				"the toy is lit and cleared where an output would be set, with the same gate");
-			Assert.That(result.Message, Is.EqualTo("Lit LED strip Matrix1 on output 6 of device 1 for 0.02 s: 1 controller acknowledged the gate opening."));
+			Assert.That(result.Message, Is.EqualTo("Requested to light LED strip Matrix1 on output 6 of device 1 for 0.02 s: 1 controller acknowledged the gate opening. "
+				+ "Delivery to the toy is unconfirmed."));
+
+			// another controller's acknowledgement doesn't say the toy's controller took part
+			native.Units = new[] { "ArtNet 1" };
+			native.FailedUnits = new[] { "Teensy" };
+			result = Pulse(host, "1:6");
+			Assert.That(result.Message, Is.EqualTo("Requested to light LED strip Matrix1 on output 6 of device 1 for 0.02 s: 1 controller acknowledged the gate opening. "
+				+ "Delivery to the toy is unconfirmed. Teensy failed and took no part."));
+			native.FailedUnits = new string[0];
 
 			native.Calls.Clear();
 			Assert.That(Pulse(host, "1:1").Success, Is.True);

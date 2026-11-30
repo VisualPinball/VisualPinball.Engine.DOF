@@ -23,13 +23,14 @@ namespace vpe_dof_toys
 {
 
 // The layer the test sets. A toy blends its layers from the lowest number up, so this one is on top. Effects take their
-// layer from the table config, where layers are numbered in the tens, and a port test runs without a table anyway. It
+// layer from the table config, where layers are numbered in the tens, and the test runs only without a table. It
 // leaves room for the offset a toy group adds to a layer when it passes it on to its toys.
 constexpr int TestLayer = 1000000;
 
 // What each colour channel of a matrix toy, such as an LED strip, gets for the full test value: a quarter. A whole strip
 // at full white draws the most current it can, some 60 mA per LED, which can overload a supply sized for what effects
-// light at once; a quarter is still plain to see. The strip's own brightness and fading curve apply on top.
+// light at once; a quarter is still plain to see. The strip's own brightness and fading curve apply on top, as they do
+// to effects: an inverted curve, for LEDs that light at low values, sends 191 for it, as it sends 255 for off.
 constexpr int MatrixTestLevel = 64;
 
 enum class Kind
