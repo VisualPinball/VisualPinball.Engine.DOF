@@ -84,6 +84,53 @@ namespace VisualPinball.Engine.DOF
 		}
 	}
 
+	/// <summary>What a port of a device drives (<see cref="DofDevicePorts"/>).</summary>
+	public enum DofPortKind
+	{
+		/// <summary>Nothing: the device has no such port, or the port names no output of a controller.</summary>
+		None,
+		/// <summary>An output of a controller, which <see cref="DofInstance.TestOutput"/> sets.</summary>
+		Output,
+		/// <summary>A toy, such as an LED strip, which only its effects set.</summary>
+		Toy,
+	}
+
+	/// <summary>The ports of an ini device: a LedWiz equivalent of the cabinet, by its number.</summary>
+	public readonly struct DofDevicePorts
+	{
+		private readonly string _ports;
+
+		/// <summary>The ini device, N of directoutputconfigN.ini.</summary>
+		public int Number { get; }
+
+		/// <summary>The highest port described: the device's highest, unless <see cref="Truncated"/>.</summary>
+		public int Count { get; }
+
+		/// <summary>Whether the device has ports beyond the ones described.</summary>
+		public bool Truncated { get; }
+
+		/// <param name="ports">A character per port from 1 (vpe_dof_describe), and a '+' if the device has more.</param>
+		public DofDevicePorts(int number, string ports)
+		{
+			Number = number;
+			_ports = ports ?? string.Empty;
+			Truncated = _ports.EndsWith("+", StringComparison.Ordinal);
+			Count = Truncated ? _ports.Length - 1 : _ports.Length;
+		}
+
+		public DofPortKind KindOf(int port)
+		{
+			if (port < 1 || port > Count) {
+				return DofPortKind.None;
+			}
+			switch (_ports[port - 1]) {
+				case 'o': return DofPortKind.Output;
+				case 't': return DofPortKind.Toy;
+				default: return DofPortKind.None;
+			}
+		}
+	}
+
 	public readonly struct DofToy
 	{
 		/// <summary>libdof's toy class (LedWizEquivalent, LedStrip, RGBAToy, ...).</summary>
@@ -102,11 +149,14 @@ namespace VisualPinball.Engine.DOF
 	{
 		public IReadOnlyList<DofController> Controllers { get; }
 		public IReadOnlyList<DofToy> Toys { get; }
+		/// <summary>The ini devices the cabinet has, which <see cref="DofInstance.TestOutput"/> sets.</summary>
+		public IReadOnlyList<DofDevicePorts> Devices { get; }
 
-		internal DofCabinetDescription(IReadOnlyList<DofController> controllers, IReadOnlyList<DofToy> toys)
+		internal DofCabinetDescription(IReadOnlyList<DofController> controllers, IReadOnlyList<DofToy> toys, IReadOnlyList<DofDevicePorts> devices = null)
 		{
 			Controllers = controllers;
 			Toys = toys;
+			Devices = devices ?? Array.Empty<DofDevicePorts>();
 		}
 	}
 
@@ -418,15 +468,18 @@ namespace VisualPinball.Engine.DOF
 			DofException.ThrowIfFailed(status, "Describing the DOF cabinet");
 			var controllers = new List<DofController>();
 			var toys = new List<DofToy>();
+			var devices = new List<DofDevicePorts>();
 			foreach (var line in lines) {
 				var f = line.Split('|');
 				if (f[0] == "controller" && f.Length >= 4) {
 					controllers.Add(new DofController(f[1], f[2], int.TryParse(f[3], out var n) ? n : 0));
 				} else if (f[0] == "toy" && f.Length >= 3) {
 					toys.Add(new DofToy(f[1], f[2]));
+				} else if (f[0] == "device" && f.Length >= 3 && int.TryParse(f[1], out var number)) {
+					devices.Add(new DofDevicePorts(number, f[2]));
 				}
 			}
-			return new DofCabinetDescription(controllers, toys);
+			return new DofCabinetDescription(controllers, toys, devices);
 		}
 
 		/// <summary>

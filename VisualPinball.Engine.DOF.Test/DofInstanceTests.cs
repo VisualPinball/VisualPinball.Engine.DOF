@@ -171,7 +171,7 @@ namespace VisualPinball.Engine.DOF.Test
 		[Test]
 		public void ReportsAbiAndLibdofVersion()
 		{
-			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(7));
+			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(8));
 			Assert.That(DofLibrary.LibdofVersion, Does.Match(@"^\d+\.\d+\.\d+"));
 		}
 
@@ -448,14 +448,20 @@ namespace VisualPinball.Engine.DOF.Test
 		public void PortTestGoesThroughTheGate()
 		{
 			var unit = Unit("ArtNetA");
-			using var config = new TestConfig().GlobalConfig().Cabinet(8, new Dictionary<int, string> { [9] = "Matrix1" }, unit).Ini(1, "vpetest,S1");
+			// port 10 names a toy (the equivalent itself, for want of another), as a cabinet names an LED strip
+			using var config = new TestConfig().GlobalConfig().Cabinet(8, new Dictionary<int, string> { [9] = "Matrix1", [10] = "LedWizEquivalent 1" }, unit).Ini(1, "vpetest,S1");
 			using var dof = Start(config);
+			var device = dof.Describe().Devices.Single();
+			Assert.That((device.Number, device.Count), Is.EqualTo((1, 10)));
+			Assert.That(Enumerable.Range(0, 12).Select(device.KindOf), Is.EqualTo(Enumerable.Repeat(DofPortKind.None, 1).Concat(Enumerable.Repeat(DofPortKind.Output, 8))
+				.Concat(new[] { DofPortKind.None, DofPortKind.Toy, DofPortKind.None })), "what the test can set on each port");
 			Assert.That(dof.TestOutput(1, 6, 200), Is.EqualTo(DofStatus.Ok));
 			var shown = ExpectIndex(unit.Universe, f => f[5] == 200, "frame");
 
 			Assert.That(dof.TestOutput(1, 99, 255), Is.EqualTo(DofStatus.InvalidArgument), "unknown port");
 			Assert.That(dof.TestOutput(2, 1, 255), Is.EqualTo(DofStatus.InvalidArgument), "unknown device");
-			Assert.That(dof.TestOutput(1, 9, 255), Is.EqualTo(DofStatus.InvalidArgument), "a port naming a toy");
+			Assert.That(dof.TestOutput(1, 9, 255), Is.EqualTo(DofStatus.InvalidArgument), "a port naming nothing there is");
+			Assert.That(dof.TestOutput(1, 10, 255), Is.EqualTo(DofStatus.InvalidArgument), "a port naming a toy");
 
 			var closed = dof.SetOutputGate(false);
 			WaitSettled(dof, closed);

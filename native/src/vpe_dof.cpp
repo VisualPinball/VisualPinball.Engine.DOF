@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -804,6 +805,50 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_describe(vpe_dof* dof, vpe_dof_string_f
 				if (!toy)
 					continue;
 				std::string line = "toy|" + Sanitize(TypeName(*toy)) + "|" + Sanitize(toy->GetName());
+				callback(line.c_str(), user);
+			}
+			// What vpe_dof_test_output finds on each device: the first equivalent of a number, and the first output of a port
+			std::set<int> described;
+			for (DOF::IToy* toy : *toys)
+			{
+				auto* lwe = dynamic_cast<DOF::LedWizEquivalent*>(toy);
+				if (!lwe || !described.insert(lwe->GetLedWizNumber()).second)
+					continue;
+				std::string ports;
+				std::vector<bool> seen;
+				bool more = false;
+				for (const DOF::LedWizEquivalentOutput* output : lwe->GetOutputs())
+				{
+					const int number = output ? output->GetLedWizEquivalentOutputNumber() : 0;
+					more |= number > 4096;
+					if (number < 1 || number > 4096)
+						continue;
+					if (static_cast<int>(ports.size()) < number)
+					{
+						ports.resize(number, '-');
+						seen.resize(number, false);
+					}
+					if (seen[number - 1])
+						continue;
+					seen[number - 1] = true;
+					char kind = '-';
+					if (output->GetOutput())
+						kind = 'o';
+					else if (!output->GetOutputName().empty())
+					{
+						for (DOF::IToy* other : *toys)
+						{
+							if (other && other->GetName() == output->GetOutputName())
+							{
+								kind = 't';
+								break;
+							}
+						}
+					}
+					ports[number - 1] = kind;
+				}
+				// a '+' after the ports: the device has ports beyond them
+				std::string line = "device|" + std::to_string(lwe->GetLedWizNumber()) + "|" + ports + (more ? "+" : "");
 				callback(line.c_str(), user);
 			}
 		}

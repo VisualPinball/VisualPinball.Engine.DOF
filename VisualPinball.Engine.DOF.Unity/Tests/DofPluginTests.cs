@@ -284,6 +284,38 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void SaysWhyATestCantSetAPort()
+		{
+			var native = new RecordingTestNative { Ports = new[] { new DofDevicePorts(1, "ooooot-") } };
+			var host = Host();
+			host.Factory.TestNativeFactory = _ => native;
+			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
+			host.Import(371, "vpetest,S1", null, "\"Rom\",\"Flasher\"");
+			Assert.That(Pulse(host, "1:1").Success, Is.True);
+			Assert.That(Pulse(host, "1:6").Message, Is.EqualTo("On device 1, output 6 names a toy, such as an LED strip, which a test can't turn on directly."));
+			Assert.That(Pulse(host, "1:7").Message, Is.EqualTo("On device 1, output 7 is connected to no controller output. A game can't fire it either."));
+			Assert.That(Pulse(host, "1:9").Message, Is.EqualTo("Device 1 goes up to output 7, so there is no output 9. A game can't fire it either."));
+			native.Ports = new DofDevicePorts[0];
+			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: the cabinet file sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
+			// a board that isn't there takes no part: that is what is said, not that no controller did
+			native.Units = new string[0];
+			native.Started = new DofController[0];
+			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: the cabinet file sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
+			native.Ports = new[] { new DofDevicePorts(1, "o") };
+			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("No controller took part, so nothing was turned on."));
+
+			// without a cabinet file, DOF sets up the boards it finds
+			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], false, 51, 22, 22), Is.EqualTo("DOF has no device 51: it found no board that is device 51 "
+				+ "(a Pinscape is device 50 plus its unit number, so this is unit 1), and without a cabinet file it sets up only the boards it finds. A game can't fire its outputs either."));
+			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], false, 30, 1, 1), Is.EqualTo("DOF has no device 30: it found no board that is device 30, "
+				+ "and without a cabinet file it sets up only the boards it finds. A game can't fire its outputs either."));
+			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, new string('o', 16)) }, false, 51, 22, 5),
+				Is.EqualTo("Device 51 goes up to port 16, so there is no port 22 (wired to output 5). A game can't fire it either."));
+			Assert.That(DofPortTest.NotSettable(null, false, 51, 22, 22), Is.EqualTo("Device 51 has no output 22 DOF can set."), "DOF couldn't say");
+			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, "ooooooo+") }, false, 51, 8, 8), Is.EqualTo("Device 51 has no output 8 DOF can set."), "nor past what it describes");
+		}
+
+		[Test]
 		public void TheOutputMapShowsRgbToysAsTheirChannels()
 		{
 			var host = Host();
@@ -1012,6 +1044,9 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		public void SetOutputMap(int device, IReadOnlyList<int> targets) => Calls.Add($"map:{device}:{string.Join(",", targets)}");
 		public void Init(string tableFile, string romName) => Calls.Add("init");
 		public IReadOnlyList<DofController> Controllers() => Started;
+		/// <summary>The devices DOF set up; a test of a port that none of them can set is refused.</summary>
+		public DofDevicePorts[] Ports;
+		public IReadOnlyList<DofDevicePorts> Devices() => Ports;
 		public long SetOutputGate(bool open)
 		{
 			Calls.Add(open ? "gate:open" : "gate:closed");
@@ -1039,7 +1074,15 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		public DofStatus TestOutput(int device, int port, int value)
 		{
 			Calls.Add($"{device}:{port}={value}");
-			return DofStatus.Ok;
+			if (Ports == null) {
+				return DofStatus.Ok;
+			}
+			foreach (var d in Ports) {
+				if (d.Number == device && d.KindOf(port) == DofPortKind.Output) {
+					return DofStatus.Ok;
+				}
+			}
+			return DofStatus.InvalidArgument;
 		}
 		public void Finish() => Calls.Add("finish");
 		public void Dispose() => Calls.Add("dispose");

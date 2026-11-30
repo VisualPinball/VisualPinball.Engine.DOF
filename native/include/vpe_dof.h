@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /// Version of this ABI. Bumped on every incompatible change; the managed binding refuses a library with another one.
-#define VPE_DOF_ABI_VERSION 7
+#define VPE_DOF_ABI_VERSION 8
 
 enum vpe_dof_status
 {
@@ -159,7 +159,10 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 /// VPE_DOF_INVALID_STATE after init.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_set_output_map(vpe_dof* dof, int32_t device, const int32_t* targets, int32_t count);
 
-/// After init: lists "controller|<type>|<name>|<outputs>" and "toy|<type>|<name>" lines describing the cabinet.
+/// After init: lists "controller|<type>|<name>|<outputs>" and "toy|<type>|<name>" lines describing the cabinet, and a
+/// "device|<number>|<ports>" line for each LedWiz equivalent, which vpe_dof_test_output sets: a character per port from 1,
+/// 'o' for one that drives a controller output, 't' for one that names a toy, such as an LED strip, and '-' for one that
+/// drives nothing; up to port 4096, followed by a '+' if the device has ports beyond.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_describe(vpe_dof* dof, vpe_dof_string_fn callback, void* user);
 
 /// Lists the table rows of the ini files libdof finds under `base_path` for `table_file` as "<device>|<rom>" lines,
