@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using VisualPinball.Engine.DOF.Configuration;
@@ -140,6 +141,11 @@ namespace VisualPinball.Engine.DOF.Player
 						+ "are off, so nothing was turned on: a controller that is still connecting could run its own test.");
 				}
 				if (dark.State.Written == 0) {
+					// most likely the board of the device isn't there; DOF says so before the gate would open
+					var devices = Devices(native);
+					if (devices != null && !devices.Any(d => d.Number == device)) {
+						return (false, NotSettable(devices, dark.HasCabinet, device, port, output));
+					}
 					return (false, dark.State.Failed > 0
 						? $"No controller can send the pulse: {Units(dark.Units, "every controller")} failed, so nothing was turned on."
 						: "No controller took part, so nothing was turned on.");
@@ -147,7 +153,7 @@ namespace VisualPinball.Engine.DOF.Player
 				var status = native.TestOutput(device, port, 255);
 				if (status != DofStatus.Ok) {
 					return (false, status == DofStatus.InvalidArgument
-						? $"Device {device} has no output {output} DOF can set (it may be part of a toy, such as an RGB LED)."
+						? NotSettable(Devices(native), dark.HasCabinet, device, port, output)
 						: $"DOF could not set output {output} of device {device} ({status}).");
 				}
 				if (cancellation.IsCancellationRequested) {
@@ -177,6 +183,58 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		private const string Cancelled = "Cancelled; nothing was turned on.";
+
+		private static IReadOnlyList<DofDevicePorts> Devices(IDofTestNative native)
+		{
+			try {
+				return native.Devices();
+			} catch (Exception e) when (e is DofException || e is ObjectDisposedException || e is EntryPointNotFoundException) {
+				return null;
+			}
+		}
+
+		/// <summary>
+		/// Why DOF can't set a port: it has no such device, the device has fewer ports, or the port drives a toy or nothing.
+		/// </summary>
+		/// <param name="devices">The devices DOF set up; null if unknown.</param>
+		/// <param name="hasCabinet">Whether the configuration has a cabinet file, which sets up the devices.</param>
+		/// <param name="output">The output the port drives, as the page shows it.</param>
+		internal static string NotSettable(IReadOnlyList<DofDevicePorts> devices, bool hasCabinet, int device, int port, int output)
+		{
+			var what = output == port ? $"output {output}" : $"port {port} (wired to output {output})";
+			if (devices == null) {
+				return $"Device {device} has no {what} DOF can set.";
+			}
+			DofDevicePorts? ports = null;
+			foreach (var d in devices) {
+				if (d.Number == device) {
+					ports = d;
+					break;
+				}
+			}
+			if (ports == null) {
+				// a cabinet file can let DOF set up the boards it finds as well
+				var setup = hasCabinet
+					? $"the cabinet file sets up no device {device}, and DOF set up none for a board it found{BoardHint(device)}"
+					: $"it found no board that is device {device}{BoardHint(device)}, and without a cabinet file it sets up only the boards it finds";
+				return $"DOF has no device {device}: {setup}. A game can't fire its outputs either.";
+			}
+			// beyond what DOF describes
+			if (ports.Value.Truncated && port > ports.Value.Count) {
+				return $"Device {device} has no {what} DOF can set.";
+			}
+			if (port > ports.Value.Count) {
+				return $"Device {device} goes up to {(output == port ? "output" : "port")} {ports.Value.Count}, so there is no {what}. A game can't fire it either.";
+			}
+			return ports.Value.KindOf(port) == DofPortKind.Toy
+				? $"On device {device}, {what} names a toy, such as an LED strip, which a test can't turn on directly."
+				: $"On device {device}, {what} is connected to no controller output. A game can't fire it either.";
+		}
+
+		// Which board a device number stands for, where DOF numbers a board it finds by a setting of the board.
+		private static string BoardHint(int device) => device >= 51 && device <= 66
+			? $" (a Pinscape is device 50 plus its unit number, so this is unit {device - 50})"
+			: "";
 
 		/// <summary>
 		/// Opens DOF dark, waits until every unit confirmed it, and finishes DOF, which turns every output off, such as one
@@ -225,13 +283,16 @@ namespace VisualPinball.Engine.DOF.Player
 			public readonly DofGateState State;
 			public readonly IReadOnlyList<string> Units;
 			public readonly IReadOnlyList<string> Missing;
+			/// <summary>Whether the configuration has a cabinet file, which sets up the devices; without one DOF sets up the boards it finds.</summary>
+			public readonly bool HasCabinet;
 
-			public Dark(bool applied, DofGateState state, IReadOnlyList<string> units, IReadOnlyList<string> missing)
+			public Dark(bool applied, DofGateState state, IReadOnlyList<string> units, IReadOnlyList<string> missing, bool hasCabinet)
 			{
 				Applied = applied;
 				State = state;
 				Units = units ?? Array.Empty<string>();
 				Missing = missing ?? Array.Empty<string>();
+				HasCabinet = hasCabinet;
 			}
 		}
 
@@ -292,7 +353,7 @@ namespace VisualPinball.Engine.DOF.Player
 			var missing = NotStarted(native, catalog);
 			var generation = native.SetOutputGate(false);
 			if (generation < 0) {
-				return new Dark(false, default, Array.Empty<string>(), missing);
+				return new Dark(false, default, Array.Empty<string>(), missing, catalog.HasCabinet);
 			}
 			var watch = Stopwatch.StartNew();
 			var state = native.GetGateState(generation);
@@ -300,7 +361,7 @@ namespace VisualPinball.Engine.DOF.Player
 				state = native.GetGateState(generation);
 			}
 			var units = state.Settled && state.Failed == 0 ? Array.Empty<string>() : native.GetGatePending(generation);
-			return new Dark(true, state, units, missing);
+			return new Dark(true, state, units, missing, catalog.HasCabinet);
 		}
 
 		/// <summary>
@@ -366,6 +427,8 @@ namespace VisualPinball.Engine.DOF.Player
 		void Init(string tableFile, string romName);
 		/// <summary>The controllers DOF started (<see cref="DofInstance.Describe"/>), after init.</summary>
 		IReadOnlyList<DofController> Controllers();
+		/// <summary>The ini devices DOF set up and what their ports drive (<see cref="DofInstance.Describe"/>), after init.</summary>
+		IReadOnlyList<DofDevicePorts> Devices();
 		long SetOutputGate(bool open);
 		DofGateState GetGateState(long generation);
 		IReadOnlyList<string> GetGatePending(long generation);
@@ -382,6 +445,7 @@ namespace VisualPinball.Engine.DOF.Player
 		public void SetOutputMap(int device, IReadOnlyList<int> targets) => _instance.SetOutputMap(device, targets);
 		public void Init(string tableFile, string romName) => _instance.Init(tableFile, romName);
 		public IReadOnlyList<DofController> Controllers() => _instance.Describe().Controllers;
+		public IReadOnlyList<DofDevicePorts> Devices() => _instance.Describe().Devices;
 		public long SetOutputGate(bool open) => _instance.SetOutputGate(open);
 		public DofGateState GetGateState(long generation) => _instance.GetGateState(generation);
 		public IReadOnlyList<string> GetGatePending(long generation) => _instance.GetGatePending(generation);

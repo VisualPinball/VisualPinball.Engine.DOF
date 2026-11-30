@@ -15,7 +15,7 @@ namespace VisualPinball.Engine.DOF.Native
 	internal static class DofNative
 	{
 		public const string Library = "VpeDof";
-		public const int AbiVersion = 7;
+		public const int AbiVersion = 8;
 
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		public delegate void LogCallback(int level, IntPtr message, IntPtr user);
