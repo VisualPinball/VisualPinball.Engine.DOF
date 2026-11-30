@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -137,7 +138,7 @@ namespace VisualPinball.Engine.DOF.Player
 					return (false, Cancelled);
 				}
 				if (!dark.Applied || dark.State.Pending > 0) {
-					return (false, $"{Units(dark.Units, "DOF")} did not confirm within {confirmTimeout.TotalSeconds:0.#} s that {Their(dark.Units)} outputs "
+					return (false, $"{Units(dark.Units, "DOF")} did not confirm within {Seconds(confirmTimeout, "0.#")} s that {Their(dark.Units)} outputs "
 						+ "are off, so nothing was turned on: a controller that is still connecting could run its own test.");
 				}
 				var devices = Devices(native);
@@ -184,19 +185,19 @@ namespace VisualPinball.Engine.DOF.Player
 				if (isToy) {
 					var lit = $"{ToyName(toy)} on output {output} of device {device}";
 					if (cancelled) {
-						return (false, $"Cancelled after {open.TotalSeconds:0.##} s: {lit} was to be lit for {duration.TotalSeconds:0.##} s.{failed}");
+						return (false, $"Cancelled after {Seconds(open)} s: {lit} was to be lit for {Seconds(duration)} s.{failed}");
 					}
 					// as for a port: which controller drives the toy is not known, so this counts every one that wrote the opening
-					var requestedLight = $"Requested to light {lit} for {duration.TotalSeconds:0.##} s";
+					var requestedLight = $"Requested to light {lit} for {Seconds(duration)} s";
 					return wrote > 0
 						? (true, $"{requestedLight}: {Controllers(wrote)} acknowledged the gate opening. Delivery to the toy is unconfirmed.{failed}")
 						: (false, $"{requestedLight}, but no controller confirmed writing it.{failed}");
 				}
 				if (cancelled) {
-					return (false, $"Cancelled after {open.TotalSeconds:0.##} s: the pulse to output {output} of device {device} was requested for "
-						+ $"{duration.TotalSeconds:0.##} s.{failed}");
+					return (false, $"Cancelled after {Seconds(open)} s: the pulse to output {output} of device {device} was requested for "
+						+ $"{Seconds(duration)} s.{failed}");
 				}
-				var requested = $"Requested a pulse of {duration.TotalSeconds:0.##} s on output {output} of device {device}";
+				var requested = $"Requested a pulse of {Seconds(duration)} s on output {output} of device {device}";
 				return wrote > 0
 					? (true, $"{requested}: {Controllers(wrote)} acknowledged the gate opening. Delivery to the selected port is unconfirmed.{failed}")
 					: (false, $"{requested}, but no controller confirmed writing it.{failed}");
@@ -204,6 +205,9 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		private const string Cancelled = "Cancelled; nothing was turned on.";
+
+		// The messages are English: seconds with a decimal point, whatever the culture.
+		private static string Seconds(TimeSpan time, string format = "0.##") => time.TotalSeconds.ToString(format, CultureInfo.InvariantCulture);
 
 		/// <summary>A toy for a message, by its kind and name: "LED strip Matrix1".</summary>
 		internal static string ToyName(DofToy toy)
@@ -305,7 +309,7 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 				string what;
 				if (!dark.Applied || dark.State.Failed == 0) {
-					what = $"did not confirm within {confirmTimeout.TotalSeconds:0.#} s that {Their(dark.Units)} outputs are off";
+					what = $"did not confirm within {Seconds(confirmTimeout, "0.#")} s that {Their(dark.Units)} outputs are off";
 				} else if (dark.State.Pending == 0) {
 					what = "failed";
 				} else {
