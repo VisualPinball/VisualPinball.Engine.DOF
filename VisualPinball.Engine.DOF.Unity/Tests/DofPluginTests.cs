@@ -682,6 +682,30 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[UnityTest]
+		public IEnumerator FollowsAFeedInServiceManualNumbers()
+		{
+			const int universe = 350;
+			var host = Host();
+			host.Import(universe, "vpetest,S12,L160");
+			var feed = host.PublishFeed(RealtimeOutputNumbering.ServiceManual);
+			yield return host.Await(host.Plugin.PrepareGameAsync(host.Game(), CancellationToken.None), "prepare");
+			Assert.That(host.Plugin.FollowsFeed, Is.True);
+			Assert.That(feed.HasReceivers, Is.True);
+			yield return host.Await(host.Plugin.StartGameAsync(CancellationToken.None), "start");
+
+			Assert.That(feed.BeginSnapshot(), Is.True);
+			feed.PublishSnapshot(RealtimeOutputKind.Solenoid, 12, 0);
+			feed.PublishSnapshot(RealtimeOutputKind.Lamp, 160, 0);
+			feed.EndSnapshot();
+			feed.Publish(RealtimeOutputKind.Solenoid, 12, 255);
+			feed.Publish(RealtimeOutputKind.Lamp, 160, 255);
+			Expect(universe, f => f[0] == 255 && f[1] == 255, "the manual's numbers reach the configuration's rows");
+
+			yield return host.Await(host.Plugin.StopGameAsync(CancellationToken.None), "stop");
+			yield return host.Await(host.Plugin.Quiescence, "quiescence");
+		}
+
+		[UnityTest]
 		public IEnumerator FollowsOnlyTheTriggersOfAFeedItCannotRead()
 		{
 			var native = Blocking();

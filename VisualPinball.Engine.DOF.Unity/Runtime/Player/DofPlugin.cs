@@ -244,7 +244,7 @@ namespace VisualPinball.Engine.DOF.Player
 				_feed = outputs.State == ResourceBindingState.Blocked ? "none (" + outputs.Diagnostic + ")" : "none (the game reports no real-time outputs)";
 				return null;
 			}
-			if (outputs.Source.Numbering != RealtimeOutputNumbering.PinMame) {
+			if (!Reads(outputs.Source.Numbering)) {
 				_feed = $"none (the game's real-time outputs use the {outputs.Source.Numbering} numbering, which DOF does not know)";
 				return null;
 			}
@@ -252,9 +252,16 @@ namespace VisualPinball.Engine.DOF.Player
 			return outputs.Source;
 		}
 
+		/// <summary>
+		/// Whether DOF can follow a feed in this numbering. DOF takes the numbers as they come, so the configuration's rows
+		/// must use the same: VPinMAME's for PinMAME games, the service manual's for games numbered that way.
+		/// </summary>
+		private static bool Reads(string numbering)
+			=> numbering == RealtimeOutputNumbering.PinMame || numbering == RealtimeOutputNumbering.ServiceManual;
+
 		private IDisposable Subscribe(IPluginRealtimeOutputSource source, DofGameSession session)
 		{
-			if (source.Numbering != RealtimeOutputNumbering.PinMame) {
+			if (!Reads(source.Numbering)) {
 				// A replacement DOF cannot follow; the source it replaced already faulted the session when it went.
 				return new Subscription(() => { });
 			}
