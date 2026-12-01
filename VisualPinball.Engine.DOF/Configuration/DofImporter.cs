@@ -143,11 +143,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (report.HasErrors) {
 					return report;
 				}
-				// only for an import that passed: a rejected one leaves the previous configuration in use
-				if (mode == DofImportMode.Replace && active != null) {
-					ReportReplaced(active, config, report);
-				}
-				Write(config, report);
+				// Write adds it here, once libdof accepted the configuration: a rejected one leaves the previous one in use.
+				// Ahead of what validation adds: the import's confirmation shows the first warning.
+				var replaced = mode == DofImportMode.Replace && active != null ? Replaced(active, config) : null;
+				Write(config, report, replaced, report.Entries.Count);
 				return report;
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is DofException) {
 				report.Error($"Reading the import failed: {e.Message}");
@@ -245,15 +244,23 @@ namespace VisualPinball.Engine.DOF.Configuration
 		private void StageZip(string zipPath, string input, DofImportReport report)
 		{
 			using (var zip = ZipFile.OpenRead(zipPath)) {
-				if (zip.Entries.Count > Limits.MaxEntries) {
-					report.Error($"The zip has {zip.Entries.Count} entries, more than the {Limits.MaxEntries} a DOF configuration can have.");
-					return;
-				}
 				long total = 0;
+				var entries = 0;
+				var examples = new SortedSet<string>(StringComparer.Ordinal);
 				foreach (var entry in zip.Entries) {
 					var name = entry.FullName.Replace('\\', '/');
 					if (name.EndsWith("/", StringComparison.Ordinal)) {
 						continue;
+					}
+					// before any limit: an example is never the configuration, and it is not unpacked
+					var example = OutermostExamples(Parent(name));
+					if (example != null) {
+						examples.Add(example);
+						continue;
+					}
+					if (++entries > Limits.MaxEntries) {
+						report.Error($"The zip has more than {Limits.MaxEntries} entries, more than a DOF configuration can have.");
+						return;
 					}
 					var relative = SafeRelativePath(name, report);
 					if (relative == null) {
@@ -291,6 +298,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 						return;
 					}
 				}
+				foreach (var folder in examples) {
+					report.Info(DofReportTopic.Files, $"Skipped the folder {folder}: it holds DOF's examples.");
+				}
 			}
 		}
 
@@ -314,9 +324,15 @@ namespace VisualPinball.Engine.DOF.Configuration
 						continue;
 					}
 					if (entry is DirectoryInfo sub) {
-						if (depth + 1 > Limits.MaxDepth) {
+						if (Ignored(sub.Name)) {
+							continue;
+						}
+						// before its files count against the limits: they're never the configuration
+						if (IsExamples(sub.Name)) {
+							report.Info(DofReportTopic.Files, $"Skipped the folder {Relative(root, sub.FullName)}: it holds DOF's examples.");
+						} else if (depth + 1 > Limits.MaxDepth) {
 							report.Info(DofReportTopic.Files, $"Skipped {Relative(root, sub.FullName)}: nested too deep.");
-						} else if (!Ignored(sub.Name)) {
+						} else {
 							pending.Push((sub.FullName, depth + 1));
 						}
 						continue;
@@ -607,14 +623,18 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		private static bool IsExamples(string relative) => LastSegment(relative).Equals("Examples", StringComparison.OrdinalIgnoreCase) || LastSegment(relative).Equals("Example", StringComparison.OrdinalIgnoreCase);
 
-		private static bool InExamples(string relative)
+		private static bool InExamples(string relative) => OutermostExamples(relative) != null;
+
+		/// <summary>The outermost examples folder <paramref name="relative"/> is or lies in, or null.</summary>
+		private static string OutermostExamples(string relative)
 		{
+			string examples = null;
 			for (var f = relative; f.Length > 0; f = Parent(f)) {
 				if (IsExamples(f)) {
-					return true;
+					examples = f;
 				}
 			}
-			return false;
+			return examples;
 		}
 
 		/// <summary>Whether a relative folder is <paramref name="folder"/> or lies below it.</summary>
@@ -916,10 +936,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 
 		/// <summary>
-		/// Warns about the ini files and the cabinet of the active configuration that an import replacing it no longer has:
-		/// importing a folder after a zip drops the zip's ini files, which is easy to miss.
+		/// The warning about the ini files and the cabinet of the active configuration that an import replacing it no longer
+		/// has, or null: importing a folder after a zip drops the zip's ini files, which is easy to miss.
 		/// </summary>
-		private static void ReportReplaced(DofRevision active, ConfigSet config, DofImportReport report)
+		private static string Replaced(DofRevision active, ConfigSet config)
 		{
 			DofCatalog old;
 			string origin;
@@ -928,7 +948,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				origin = active.ReadOrigin() ?? $"revision {active.Id}";
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is FormatException || e is System.Xml.XmlException || e is InvalidOperationException) {
 				// a damaged old revision is no reason to refuse a good import; only the warning is lost
-				return;
+				return null;
 			}
 			var dropped = old.Devices
 				.Select(d => d.FileName)
@@ -938,10 +958,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				dropped.Add("its cabinet file");
 			}
 			if (dropped.Count == 0) {
-				return;
+				return null;
 			}
-			report.Warning(DofReportTopic.Files, $"Importing a folder replaces the whole configuration: {string.Join(", ", dropped)} of the previous one ({origin}) "
-				+ "are no longer used. \"Undo last import\" brings them back.");
+			return $"Importing a folder replaces the whole configuration: {string.Join(", ", dropped)} of the previous one ({origin}) "
+				+ "are no longer used. \"Undo last import\" brings them back.";
 		}
 
 		/// <summary>The files of an existing revision as a configuration set, for merging.</summary>
@@ -1161,10 +1181,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		#region Writing
 
-		private void Write(ConfigSet config, DofImportReport report)
+		/// <param name="replaced">A warning that only holds once the revision is active, see <see cref="Replaced"/>.</param>
+		/// <param name="replacedAt">Where in the report it goes.</param>
+		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0)
 		{
 			var revision = _store.CreateRevision();
 			var published = false;
+			var replacedEntry = -1;
 			try {
 				Directory.CreateDirectory(revision.ConfigDir);
 				Directory.CreateDirectory(revision.TablesDir);
@@ -1225,6 +1248,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 					rows = config.Inis.SelectMany(p => p.Value.Ini.Roms.Select(r => new DofRomRow(p.Key, r))).ToList();
 				}
 				AnalyseRomMatching(rows, report);
+				if (replaced != null) {
+					replacedEntry = Math.Min(replacedAt, report.Entries.Count);
+					report.InsertWarning(replacedEntry, DofReportTopic.Files, replaced);
+				}
 				File.WriteAllText(Path.Combine(revision.BasePath, DofRevision.ReportFile), report.Format(revision.Id));
 				if (!string.IsNullOrEmpty(report.Origin)) {
 					File.WriteAllText(Path.Combine(revision.BasePath, DofRevision.OriginFile), report.Origin, new UTF8Encoding(false));
@@ -1234,6 +1261,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				report.Revision = revision.Id;
 			} finally {
 				if (!published) {
+					// the previous configuration stays in use after all
+					if (replacedEntry >= 0) {
+						report.RemoveAt(replacedEntry);
+					}
 					_store.Discard(revision);
 				}
 			}

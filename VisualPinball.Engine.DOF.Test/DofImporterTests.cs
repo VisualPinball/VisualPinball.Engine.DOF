@@ -435,7 +435,7 @@ namespace VisualPinball.Engine.DOF.Test
 				("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("cabinet.xml", Cabinet), ("directoutputconfig.ini", MainIni),
 				("Examples/GlobalConfig_B2SServer.xml", "<GlobalConfig />"), ("Examples/cabinet.xml", "<Cabinet><Name>"), ("Examples/more/directoutputconfig51.ini", SecondIni)),
 				DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (3 files): it is not the configuration folder, which is the imported folder itself."), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples: it holds DOF's examples."), Is.True, report.ToString());
 			var catalog = DofCatalog.Load(_store.Active);
 			Assert.That(catalog.Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }));
 			Assert.That(catalog.Controllers.Select(c => c.Name), Is.EqualTo(new[] { "PinControl 1", "Teensy 1", "ArtNet 1" }));
@@ -468,13 +468,32 @@ namespace VisualPinball.Engine.DOF.Test
 			report = Accepted(_importer.Import(Folder("examples",
 				("ledcontrol.ini", "[Colors LedWiz]\r\nRed=48,0,0\r\n\r\n[Config outs]\r\nafm,S1\r\n"), ("Examples/directoutputconfig51.ini", MainIni)),
 				DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (1 file)"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples: it holds DOF's examples."), Is.True, report.ToString());
 			Assert.That(DofCatalog.Load(_store.Active).Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }), report.ToString());
 
 			// Nor are examples read when only they have ini files: a cabinet merged in keeps the ini files it had.
 			report = Accepted(_importer.Import(Folder("cabinet only", ("cabinet.xml", Cabinet), ("Examples/directoutputconfig51.ini", MainIni))));
-			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (1 file): it holds DOF's examples."), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples: it holds DOF's examples."), Is.True, report.ToString());
 			Assert.That(DofCatalog.Load(_store.Active).Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }), report.ToString());
+
+			// Examples are skipped before the limits: an oversized one doesn't stop the configuration, in a folder or a zip.
+			_importer.Limits.MaxFileBytes = 1000;
+			try {
+				var big = new string('x', 2000);
+				report = Accepted(_importer.Import(Folder("big examples", ("directoutputconfig.ini", MainIni), ("Examples/Sub/cabinet.xml", big)), DofImportMode.Replace));
+				Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples: it holds DOF's examples."), Is.True, report.ToString());
+				report = Accepted(_importer.Import(Zip("big examples.zip", ("Config/directoutputconfig.ini", MainIni), ("Config/examples/cabinet.xml", big))));
+				Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Config/examples: it holds DOF's examples."), Is.True, report.ToString());
+				// nor do a zip's examples count as entries, or against the depth
+				_importer.Limits.MaxEntries = 2;
+				_importer.Limits.MaxDepth = 2;
+				Accepted(_importer.Import(Zip("many examples.zip", ("directoutputconfig.ini", MainIni),
+					("Examples/a.xml", Mappings), ("Examples/b.xml", Mappings), ("Examples/c/d/e/f.xml", Mappings))));
+			} finally {
+				_importer.Limits.MaxFileBytes = 64L * 1024 * 1024;
+				_importer.Limits.MaxEntries = 5000;
+				_importer.Limits.MaxDepth = 8;
+			}
 		}
 
 		[Test]
@@ -890,7 +909,7 @@ namespace VisualPinball.Engine.DOF.Test
 			report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "import cabinet.xml itself instead of the folder");
 			// a rejected import replaced nothing
 			Assert.That(Has(report, DofReportSeverity.Warning, "no longer used"), Is.False, report.ToString());
-			Assert.That(Has(report, DofReportSeverity.Info, "Found 2 files: cabinet.xml, Examples/directoutputconfig.ini."), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Found 1 file: cabinet.xml."), Is.True, report.ToString());
 			// and that works
 			Accepted(_importer.Import(Path.Combine(cabinetOnly, "cabinet.xml")));
 			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.True);

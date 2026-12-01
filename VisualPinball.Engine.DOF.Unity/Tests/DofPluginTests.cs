@@ -318,6 +318,11 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "o-oooo+") }, true), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig.ini puts toys on port 2 of device 1, which drive nothing (the description of device 1 ends at port 6), so those toys don't fire.",
 			}));
+			// a colour across the end of a truncated description: its described ports still count
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "oooo-+") }, true), Is.EqualTo(new[] {
+				"DOF row t2 of directoutputconfig.ini puts toys on port 5 of device 1, which drive nothing (the description of device 1 ends at port 5), so those toys don't fire.",
+			}));
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooot-+") }, true), Is.Empty);
 
 			// 0, OFF and only those fire nothing, whatever follows them; a colour takes three ports
 			row = DofIniRow.Parse("[Config DOF]\nr,OFF 100,0/0,S1 Red,0 50,S2\n", "r");
