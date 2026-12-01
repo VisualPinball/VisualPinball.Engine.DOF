@@ -298,9 +298,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 						return;
 					}
 				}
-				foreach (var folder in examples) {
-					report.Info(DofReportTopic.Files, $"Skipped the folder {folder}: it holds DOF's examples.");
-				}
+				ReportExamples(examples.Take(MaxListedExamples).ToList(), examples.Count, report);
+			}
+		}
+
+		/// <summary>
+		/// A line per skipped folder of examples, but not a line for each of the folders an import can make up: they
+		/// count against no limit.
+		/// </summary>
+		private static void ReportExamples(IReadOnlyCollection<string> listed, int count, DofImportReport report)
+		{
+			foreach (var folder in listed) {
+				report.Info(DofReportTopic.Files, $"Skipped the folder {folder}: it holds DOF's examples.");
+			}
+			if (count > listed.Count) {
+				report.Info(DofReportTopic.Files, $"Skipped {count - listed.Count} more folders of DOF's examples.");
 			}
 		}
 
@@ -309,11 +321,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var root = Path.GetFullPath(folder);
 			var seen = 0;
 			long total = 0;
+			// the first few, for the report: the others are only counted, as they count against no limit
+			var examples = new List<string>();
+			var exampleCount = 0;
 			var pending = new Stack<(string dir, int depth)>();
 			pending.Push((root, 0));
 			while (pending.Count > 0) {
 				var (dir, depth) = pending.Pop();
 				foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos()) {
+					// before it counts against the limits, as its files don't: it's never the configuration
+					if (entry is DirectoryInfo example && IsExamples(example.Name) && (entry.Attributes & FileAttributes.ReparsePoint) == 0) {
+						if (exampleCount++ < MaxListedExamples) {
+							examples.Add(Relative(root, example.FullName));
+						}
+						continue;
+					}
 					if (++seen > Limits.MaxEntries) {
 						report.Error($"{folder} has more than {Limits.MaxEntries} files and folders; choose the folder that holds the DOF configuration.");
 						return;
@@ -327,10 +349,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 						if (Ignored(sub.Name)) {
 							continue;
 						}
-						// before its files count against the limits: they're never the configuration
-						if (IsExamples(sub.Name)) {
-							report.Info(DofReportTopic.Files, $"Skipped the folder {Relative(root, sub.FullName)}: it holds DOF's examples.");
-						} else if (depth + 1 > Limits.MaxDepth) {
+						if (depth + 1 > Limits.MaxDepth) {
 							report.Info(DofReportTopic.Files, $"Skipped {Relative(root, sub.FullName)}: nested too deep.");
 						} else {
 							pending.Push((sub.FullName, depth + 1));
@@ -370,6 +389,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					file.CopyTo(target);
 				}
 			}
+			ReportExamples(examples, exampleCount, report);
 		}
 
 		// the root object's first member, as the tool writes it: a "type" deeper in another file is not its
@@ -620,6 +640,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		private static string Parent(string relative) => relative.LastIndexOf('/') < 0 ? "" : relative.Substring(0, relative.LastIndexOf('/'));
 
 		private static string LastSegment(string relative) => relative.Substring(relative.LastIndexOf('/') + 1);
+
+		private const int MaxListedExamples = 10;
 
 		private static bool IsExamples(string relative) => LastSegment(relative).Equals("Examples", StringComparison.OrdinalIgnoreCase) || LastSegment(relative).Equals("Example", StringComparison.OrdinalIgnoreCase);
 
