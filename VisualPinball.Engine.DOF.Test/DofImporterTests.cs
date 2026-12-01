@@ -489,6 +489,17 @@ namespace VisualPinball.Engine.DOF.Test
 				_importer.Limits.MaxDepth = 2;
 				Accepted(_importer.Import(Zip("many examples.zip", ("directoutputconfig.ini", MainIni),
 					("Examples/a.xml", Mappings), ("Examples/b.xml", Mappings), ("Examples/c/d/e/f.xml", Mappings))));
+				// nor does a folder's examples folder itself
+				_importer.Limits.MaxEntries = 1;
+				Accepted(_importer.Import(Folder("examples beside", ("directoutputconfig.ini", MainIni), ("Examples/a.xml", Mappings)), DofImportMode.Replace));
+				// a zip or a folder lists a few of its examples folders, and counts the rest
+				_importer.Limits.MaxEntries = 5000;
+				var sets = new[] { ("directoutputconfig.ini", MainIni) }.Concat(Enumerable.Range(0, 12).Select(i => ($"Set{i:00}/Examples/a.xml", Mappings))).ToArray();
+				foreach (var import in new[] { Zip("example sets.zip", sets), Folder("example sets", sets) }) {
+					report = Accepted(_importer.Import(import, DofImportMode.Replace));
+					Assert.That(report.Entries.Count(e => e.Message.EndsWith(": it holds DOF's examples.", StringComparison.Ordinal)), Is.EqualTo(10), report.ToString());
+					Assert.That(Has(report, DofReportSeverity.Info, "Skipped 2 more folders of DOF's examples."), Is.True, report.ToString());
+				}
 			} finally {
 				_importer.Limits.MaxFileBytes = 64L * 1024 * 1024;
 				_importer.Limits.MaxEntries = 5000;
