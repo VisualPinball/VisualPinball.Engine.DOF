@@ -489,6 +489,115 @@ namespace VisualPinball.Engine.DOF.Configuration
 			public XDocument Xml;
 		}
 
+		/// <summary>
+		/// The files the import reads, those of the configuration folder first. The configuration folder is the shallowest
+		/// one with a directoutputconfig ini file (a ledcontrol one if there is none), or the one named Config among several.
+		/// Other folders with ini files are other configurations and an Examples folder holds DOF's examples: they are
+		/// skipped, so their files of the same names don't clash with the configuration's. Without a single configuration
+		/// folder, all files are read.
+		/// </summary>
+		private static (IReadOnlyList<string> Files, string Config) ConfigFiles(string input, DofImportReport report)
+		{
+			var files = Directory.GetFiles(input, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal).ToList();
+			var inis = files
+				.Select(f => (Folder: Relative(input, System.IO.Path.GetDirectoryName(f)), Name: System.IO.Path.GetFileName(f)))
+				.Where(f => DofIniFile.IsIniName(f.Name) && DofIniFile.DeviceOf(f.Name, out _) >= 0)
+				.Select(f => (f.Folder, Legacy: DofIniFile.DeviceOf(f.Name, out var legacy) >= 0 && legacy))
+				.ToList();
+			var folders = inis.Select(i => i.Folder).Distinct(StringComparer.Ordinal).ToList();
+			// DOF's examples are never the configuration
+			var own = inis.Where(i => !InExamples(i.Folder)).ToList();
+			var current = own.Where(i => !i.Legacy).Select(i => i.Folder).Distinct(StringComparer.Ordinal).ToList();
+			var candidates = current.Count > 0 ? current : own.Select(i => i.Folder).Distinct(StringComparer.Ordinal).ToList();
+			if (candidates.Count == 0) {
+				return (WithoutExamples(input, files, report), null);
+			}
+			var depth = candidates.Min(Depth);
+			var shallowest = candidates.Where(f => Depth(f) == depth).ToList();
+			// next to others, the one DOF's installer makes
+			if (shallowest.Count > 1) {
+				shallowest = shallowest.Where(f => string.Equals(LastSegment(f), "Config", StringComparison.OrdinalIgnoreCase)).ToList();
+			}
+			if (shallowest.Count != 1) {
+				return (WithoutExamples(input, files, report), null);
+			}
+			var config = shallowest[0];
+			var mine = new List<string>();
+			var others = new List<string>();
+			var skipped = new SortedDictionary<string, int>(StringComparer.Ordinal);
+			foreach (var file in files) {
+				var folder = Relative(input, System.IO.Path.GetDirectoryName(file));
+				if (folder == config) {
+					mine.Add(file);
+					continue;
+				}
+				// the outermost folder on the file's way that is another configuration or examples, below where the ways part
+				string other = null;
+				for (var f = folder; f.Length > 0 && !IsWithin(config, f); f = Parent(f)) {
+					if (folders.Contains(f) || IsExamples(f)) {
+						other = f;
+					}
+				}
+				if (other == null) {
+					others.Add(file);
+					continue;
+				}
+				skipped[other] = skipped.TryGetValue(other, out var count) ? count + 1 : 1;
+			}
+			var where = config.Length == 0 ? "the imported folder itself" : config;
+			foreach (var pair in skipped) {
+				report.Info(DofReportTopic.Files, $"Skipped the folder {pair.Key} ({(pair.Value == 1 ? "1 file" : $"{pair.Value} files")}): it is not the configuration folder, which is {where}.");
+			}
+			mine.AddRange(others);
+			return (mine, config);
+		}
+
+		/// <summary>All files but DOF's examples, for an import without a single configuration folder.</summary>
+		private static IReadOnlyList<string> WithoutExamples(string input, List<string> files, DofImportReport report)
+		{
+			var skipped = new SortedDictionary<string, int>(StringComparer.Ordinal);
+			var kept = new List<string>();
+			foreach (var file in files) {
+				string examples = null;
+				for (var f = Relative(input, System.IO.Path.GetDirectoryName(file)); f.Length > 0; f = Parent(f)) {
+					if (IsExamples(f)) {
+						examples = f;
+					}
+				}
+				if (examples == null) {
+					kept.Add(file);
+				} else {
+					skipped[examples] = skipped.TryGetValue(examples, out var count) ? count + 1 : 1;
+				}
+			}
+			foreach (var pair in skipped) {
+				report.Info(DofReportTopic.Files, $"Skipped the folder {pair.Key} ({(pair.Value == 1 ? "1 file" : $"{pair.Value} files")}): it holds DOF's examples.");
+			}
+			return kept;
+		}
+
+		private static string Parent(string relative) => relative.LastIndexOf('/') < 0 ? "" : relative.Substring(0, relative.LastIndexOf('/'));
+
+		private static string LastSegment(string relative) => relative.Substring(relative.LastIndexOf('/') + 1);
+
+		private static bool IsExamples(string relative) => LastSegment(relative).Equals("Examples", StringComparison.OrdinalIgnoreCase) || LastSegment(relative).Equals("Example", StringComparison.OrdinalIgnoreCase);
+
+		private static bool InExamples(string relative)
+		{
+			for (var f = relative; f.Length > 0; f = Parent(f)) {
+				if (IsExamples(f)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/// <summary>Whether a relative folder is <paramref name="folder"/> or lies below it.</summary>
+		private static bool IsWithin(string path, string folder) => folder.Length == 0 || path == folder || path.StartsWith(folder + "/", StringComparison.Ordinal);
+
+		/// <summary>How many folders deep a relative folder is; the root is 0.</summary>
+		private static int Depth(string relative) => relative.Length == 0 ? 0 : relative.Count(c => c == '/') + 1;
+
 		private ConfigSet Classify(string input, DofImportReport report)
 		{
 			var set = new ConfigSet();
@@ -498,7 +607,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var shapes = new List<ConfigFile>();
 			var mappings = new List<ConfigFile>();
 
-			foreach (var path in Directory.GetFiles(input, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal)) {
+			var (paths, config) = ConfigFiles(input, report);
+			foreach (var path in paths) {
 				var origin = Relative(input, path);
 				var name = System.IO.Path.GetFileName(path);
 				if (name.Any(c => c >= 128)) {
@@ -507,6 +617,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 				}
 				// One configuration is one folder: the same name twice must be the same file.
 				if (byName.TryGetValue(name, out var existing)) {
+					// the configuration folder's own file comes first and wins
+					if (config != null && Relative(input, System.IO.Path.GetDirectoryName(existing.Path)) == config && Relative(input, System.IO.Path.GetDirectoryName(path)) != config) {
+						if (!File.ReadAllBytes(existing.Path).SequenceEqual(File.ReadAllBytes(path))) {
+							report.Info(DofReportTopic.Files, $"Skipped {origin}: the configuration folder has its own {name}.");
+						}
+						continue;
+					}
 					if (!File.ReadAllBytes(existing.Path).SequenceEqual(File.ReadAllBytes(path))) {
 						report.Error($"The import has two different files named {name} ({existing.Origin} and {origin}). Import the folder of one configuration.");
 						return set;
