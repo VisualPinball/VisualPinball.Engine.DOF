@@ -105,6 +105,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 				name = source;
 			}
 			report.Origin = Directory.Exists(source) ? $"the folder {name}" : name;
+			// the whole path: a report must tell which of two folders of the same name it was
+			report.Info(DofReportTopic.Files, $"Imported from {Path.GetFullPath(source)}.");
 			var staging = _store.CreateStaging();
 			try {
 				var input = Path.Combine(staging, "in");
@@ -119,12 +121,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (report.HasErrors) {
 					return report;
 				}
+				report.Info(DofReportTopic.Files, Found(input));
 				var imported = Classify(input, report);
 				if (report.HasErrors) {
 					return report;
 				}
-				var previous = mode == DofImportMode.Merge ? _store.Active : null;
-				var config = Merge(imported, previous, report);
+				var active = _store.Active;
+				var config = Merge(imported, mode == DofImportMode.Merge ? active : null, active != null, report);
 				if (report.HasErrors) {
 					return report;
 				}
@@ -139,6 +142,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				Analyse(config, WindowsPortNames, report);
 				if (report.HasErrors) {
 					return report;
+				}
+				// only for an import that passed: a rejected one leaves the previous configuration in use
+				if (mode == DofImportMode.Replace && active != null) {
+					ReportReplaced(active, config, report);
 				}
 				Write(config, report);
 				return report;
@@ -439,6 +446,24 @@ namespace VisualPinball.Engine.DOF.Configuration
 				to.Write(buffer, 0, read);
 			}
 			return copied;
+		}
+
+		/// <summary>How many staged files a report lists by name.</summary>
+		internal const int FoundListed = 100;
+
+		/// <summary>The files staged for the import, so a report shows what the source held and not only what was used.</summary>
+		private static string Found(string input)
+		{
+			var files = Directory.GetFiles(input, "*", SearchOption.AllDirectories)
+				.Select(f => Relative(input, f))
+				.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+				.ToList();
+			if (files.Count == 0) {
+				return "Found no DOF configuration files.";
+			}
+			var listed = string.Join(", ", files.Take(FoundListed));
+			var more = files.Count > FoundListed ? $", and {files.Count - FoundListed} more" : "";
+			return (files.Count == 1 ? "Found 1 file: " : $"Found {files.Count} files: ") + listed + more + ".";
 		}
 
 		/// <summary>A path below root with '/' separators, for messages. Only the platform's separators are replaced.</summary>
@@ -829,12 +854,18 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		#region Merge and analysis
 
-		private static ConfigSet Merge(ConfigSet imported, DofRevision previous, DofImportReport report)
+		/// <param name="previous">The active configuration to merge into, or null when the import replaces it.</param>
+		/// <param name="hasActive">Whether a configuration is active, merged into or not.</param>
+		private static ConfigSet Merge(ConfigSet imported, DofRevision previous, bool hasActive, DofImportReport report)
 		{
 			if (previous == null) {
 				SelectCabinet(imported, null, report);
 				if (imported.Inis.Count == 0) {
-					report.Error("The import has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini), so DOF would have nothing to do.");
+					// a folder with only the cabinet is the common case: it can still be added to the active configuration
+					report.Error("The import has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini), so DOF would have nothing to do."
+						+ (hasActive && imported.Cabinets.Count == 1
+							? $" To add its cabinet file to the active configuration, import {imported.Cabinets[0].Origin} itself instead of the folder."
+							: ""));
 				}
 				return imported;
 			}
@@ -882,6 +913,35 @@ namespace VisualPinball.Engine.DOF.Configuration
 				report.Error("The configuration has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini), so DOF would have nothing to do.");
 			}
 			return imported;
+		}
+
+		/// <summary>
+		/// Warns about the ini files and the cabinet of the active configuration that an import replacing it no longer has:
+		/// importing a folder after a zip drops the zip's ini files, which is easy to miss.
+		/// </summary>
+		private static void ReportReplaced(DofRevision active, ConfigSet config, DofImportReport report)
+		{
+			DofCatalog old;
+			string origin;
+			try {
+				old = DofCatalog.Load(active);
+				origin = active.ReadOrigin() ?? $"revision {active.Id}";
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is FormatException || e is System.Xml.XmlException || e is InvalidOperationException) {
+				// a damaged old revision is no reason to refuse a good import; only the warning is lost
+				return;
+			}
+			var dropped = old.Devices
+				.Select(d => d.FileName)
+				.Where(n => !config.Inis.Values.Any(f => string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase)))
+				.ToList();
+			if (old.HasCabinet && config.Cabinet == null) {
+				dropped.Add("its cabinet file");
+			}
+			if (dropped.Count == 0) {
+				return;
+			}
+			report.Warning(DofReportTopic.Files, $"Importing a folder replaces the whole configuration: {string.Join(", ", dropped)} of the previous one ({origin}) "
+				+ "are no longer used. \"Undo last import\" brings them back.");
 		}
 
 		/// <summary>The files of an existing revision as a configuration set, for merging.</summary>
@@ -1003,6 +1063,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 			if (config.Cabinet != null) {
 				AnalyseCabinet(config.Cabinet, windowsPorts, report);
+				var legacy = config.Inis.Values.Any(f => DofIniFile.DeviceOf(f.Name, out var isLegacy) >= 0 && isLegacy);
+				foreach (var device in DofCatalog.CabinetDevices(config.Cabinet.Xml).Where(d => !config.Inis.ContainsKey(d))) {
+					report.Warning(DofReportTopic.General, DofCatalog.CabinetDeviceWithoutIni(device, legacy));
+				}
 			}
 			foreach (var table in config.TableConfigs.Values) {
 				report.Warning(DofReportTopic.Unsupported, $"Table config {table.Name} is kept but not loaded: the player does not load table configs yet, so the ini rows drive the outputs instead.");

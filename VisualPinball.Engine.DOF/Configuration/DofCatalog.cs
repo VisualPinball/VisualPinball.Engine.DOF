@@ -136,6 +136,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var cabinetControllers = new List<DofCatalogController>();
 			var hasCabinet = false;
 			var cabinetOutputs = new Dictionary<int, int>();
+			var cabinetDevices = new SortedSet<int>();
 			var mappings = new List<KeyValuePair<string, string>>();
 			var legacy = new List<DofIniFile>();
 			var current = new List<DofIniFile>();
@@ -164,6 +165,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 						foreach (var (device, output) in LedWizEquivalentOutputs(xml)) {
 							cabinetOutputs[device] = Math.Max(output, cabinetOutputs.TryGetValue(device, out var known) ? known : 0);
 						}
+						cabinetDevices.UnionWith(CabinetDevices(xml));
 						break;
 					case DofXmlKind.TableMappings:
 						foreach (var mapping in DofXml.Children(xml.Root, "Mapping")) {
@@ -189,7 +191,40 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return new DofCatalog(revision, devices, effective ?? rows, effective != null, mappings, revision.TableConfigs, cabinetControllers) {
 				HasCabinet = hasCabinet,
 				CabinetOutputs = cabinetOutputs,
+				CabinetDevicesWithoutIni = cabinetDevices.Where(d => devices.All(i => i.Number != d)).ToList(),
+				LegacyInis = current.Count == 0 && legacy.Count > 0,
 			};
+		}
+
+		/// <summary>
+		/// The devices the cabinet file's LedWiz equivalents stand for that no ini file of the configuration is: no row puts
+		/// anything on them, so their toys never fire.
+		/// </summary>
+		public IReadOnlyList<int> CabinetDevicesWithoutIni { get; private set; } = Array.Empty<int>();
+
+		/// <summary>Whether the configuration's ini files are ledcontrol files, which libdof reads only without directoutputconfig ones.</summary>
+		public bool LegacyInis { get; private set; }
+
+		/// <summary>
+		/// Why a device the cabinet file sets up drives nothing. Names the file of the configuration's kind: next to ledcontrol
+		/// files a directoutputconfig file would make libdof ignore them all.
+		/// </summary>
+		public static string CabinetDeviceWithoutIni(int device, bool legacy)
+			=> $"The cabinet file sets up device {device}, but no ini file is device {device} ({(legacy ? "ledcontrol" : "directoutputconfig")}{device}.ini), so no toy of device {device} fires.";
+
+		/// <summary>The ini devices a cabinet file's LedWiz equivalents stand for, with outputs or without.</summary>
+		internal static IReadOnlyList<int> CabinetDevices(System.Xml.Linq.XDocument xml)
+		{
+			if (xml.Root == null || DofXml.LiteralName(xml.Root) != "Cabinet") {
+				return Array.Empty<int>();
+			}
+			return (DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>())
+				.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent")
+				.Select(t => int.TryParse(DofXml.Value(t, "LedWizNumber"), out var device) ? device : -1)
+				.Where(d => d >= 0)
+				.Distinct()
+				.OrderBy(d => d)
+				.ToList();
 		}
 
 		/// <summary>The outputs a cabinet file's LedWiz equivalents map, each with the ini device it stands for.</summary>
