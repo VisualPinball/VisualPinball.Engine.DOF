@@ -642,15 +642,16 @@ namespace VisualPinball.Engine.DOF.Player
 				var none = new List<int>();
 				foreach (var (port, width) in row.Columns) {
 					// past what the description lists, nothing is known
-					if (device.Truncated && port + width - 1 > device.Count) {
+					if (device.Truncated && port > device.Count) {
 						continue;
 					}
 					var first = device.KindOf(port);
 					if (first == DofPortKind.Toy) {
 						continue;
 					}
-					// of a colour on outputs, the ports that drive nothing
-					none.AddRange(Enumerable.Range(port, width).Where(p => device.KindOf(p) == DofPortKind.None));
+					// of a colour on outputs, the described ports that drive nothing
+					var last = device.Truncated ? Math.Min(port + width - 1, device.Count) : port + width - 1;
+					none.AddRange(Enumerable.Range(port, last - port + 1).Where(p => device.KindOf(p) == DofPortKind.None));
 				}
 				if (none.Count == 0) {
 					continue;

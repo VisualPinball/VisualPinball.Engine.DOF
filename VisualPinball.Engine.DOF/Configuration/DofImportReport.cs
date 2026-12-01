@@ -82,6 +82,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		internal void Info(DofReportTopic topic, string message) => _entries.Add(new DofReportEntry(DofReportSeverity.Info, topic, message));
 		internal void Warning(DofReportTopic topic, string message) => _entries.Add(new DofReportEntry(DofReportSeverity.Warning, topic, message));
 		internal void Error(string message) => _entries.Add(new DofReportEntry(DofReportSeverity.Error, DofReportTopic.General, message));
+		internal void InsertWarning(int index, DofReportTopic topic, string message) => _entries.Insert(index, new DofReportEntry(DofReportSeverity.Warning, topic, message));
+		internal void RemoveAt(int index) => _entries.RemoveAt(index);
 
 		public override string ToString() => Format(Revision);
 
