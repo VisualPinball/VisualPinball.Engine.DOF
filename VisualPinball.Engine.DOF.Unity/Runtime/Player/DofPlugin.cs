@@ -650,7 +650,7 @@ namespace VisualPinball.Engine.DOF.Player
 						continue;
 					}
 					// of a colour on outputs, the described ports that drive nothing
-					var last = device.Truncated ? Math.Min(port + width - 1, device.Count) : port + width - 1;
+					var last = device.Truncated ? System.Math.Min(port + width - 1, device.Count) : port + width - 1;
 					none.AddRange(Enumerable.Range(port, last - port + 1).Where(p => device.KindOf(p) == DofPortKind.None));
 				}
 				if (none.Count == 0) {
