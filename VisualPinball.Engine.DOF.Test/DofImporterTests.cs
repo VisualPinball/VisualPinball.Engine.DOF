@@ -428,6 +428,56 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void SkipsExamplesAndOtherConfigurations()
+		{
+			// DOF's config folder often has an Examples folder in it, with files of the same names.
+			var report = Accepted(_importer.Import(Folder("Config",
+				("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("cabinet.xml", Cabinet), ("directoutputconfig.ini", MainIni),
+				("Examples/GlobalConfig_B2SServer.xml", "<GlobalConfig />"), ("Examples/cabinet.xml", "<Cabinet><Name>"), ("Examples/more/directoutputconfig51.ini", SecondIni)),
+				DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (3 files): it is not the configuration folder, which is the imported folder itself."), Is.True, report.ToString());
+			var catalog = DofCatalog.Load(_store.Active);
+			Assert.That(catalog.Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }));
+			Assert.That(catalog.Controllers.Select(c => c.Name), Is.EqualTo(new[] { "PinControl 1", "Teensy 1", "ArtNet 1" }));
+
+			// In a folder around it, the shallowest folder with an ini file is the configuration, or the one named Config.
+			// Other folders with ini files are other configurations; files elsewhere, such as a cabinet, still count.
+			report = Accepted(_importer.Import(Folder("DirectOutput",
+				("Config/directoutputconfig51.ini", MainIni), ("Config/Old/directoutputconfig51.ini", SecondIni),
+				("Backup/directoutputconfig51.ini", SecondIni), ("Backup/cabinet.xml", "<Cabinet><Name>"), ("Hardware/cabinet.xml", Cabinet)),
+				DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Backup (2 files): it is not the configuration folder, which is Config."), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Config/Old (1 file)"), Is.True, report.ToString());
+			Assert.That(File.ReadAllText(Path.Combine(_store.Active.ConfigDir, "directoutputconfig51.ini")), Is.EqualTo(MainIni));
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.True);
+
+			// The configuration folder's own file wins over one of the same name elsewhere.
+			report = Accepted(_importer.Import(Folder("own",
+				("directoutputconfig.ini", MainIni), ("cabinet.xml", Cabinet), ("Saved/cabinet.xml", "<Cabinet><Name>Saved</Name></Cabinet>")),
+				DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped Saved/cabinet.xml: the configuration folder has its own cabinet.xml."), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).Controllers, NUnit.Framework.Has.Count.EqualTo(3));
+
+			// A directoutputconfig ini deeper down is the configuration, not a ledcontrol one above it.
+			report = Accepted(_importer.Import(Folder("legacy",
+				("ledcontrol.ini", "[Colors LedWiz]\r\nRed=48,0,0\r\n\r\n[Config outs]\r\nafm,S1\r\n"), ("Config/directoutputconfig30.ini", MainIni)),
+				DofImportMode.Replace));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Select(d => d.Number), Is.EqualTo(new[] { 30 }), report.ToString());
+
+			// An example is never the configuration, even a current one next to a ledcontrol configuration.
+			report = Accepted(_importer.Import(Folder("examples",
+				("ledcontrol.ini", "[Colors LedWiz]\r\nRed=48,0,0\r\n\r\n[Config outs]\r\nafm,S1\r\n"), ("Examples/directoutputconfig51.ini", MainIni)),
+				DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (1 file)"), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }), report.ToString());
+
+			// Nor are examples read when only they have ini files: a cabinet merged in keeps the ini files it had.
+			report = Accepted(_importer.Import(Folder("cabinet only", ("cabinet.xml", Cabinet), ("Examples/directoutputconfig51.ini", MainIni))));
+			Assert.That(Has(report, DofReportSeverity.Info, "Skipped the folder Examples (1 file): it holds DOF's examples."), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Select(d => d.Number), Is.EqualTo(new[] { 1 }), report.ToString());
+		}
+
+		[Test]
 		public void RejectsAnImportWithoutIniFiles()
 		{
 			Rejected(_importer.Import(Zip("none.zip", ("tablemappings.xml", Mappings))), "no DOF ini file");
