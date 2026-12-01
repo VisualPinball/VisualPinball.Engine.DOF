@@ -59,6 +59,8 @@ namespace VisualPinball.Engine.DOF.Player
 		private volatile string _cabinet;
 		private volatile bool _ending;
 		private string _revision;
+		/// <summary>What the game's configuration was imported from, such as the zip's name; null when unknown.</summary>
+		private string _origin;
 		private string _rom;
 		private string _romProblem;
 		private string _feed = "none";
@@ -101,7 +103,7 @@ namespace VisualPinball.Engine.DOF.Player
 			_triggers = null;
 			_cabinet = null;
 			_ending = false;
-			_revision = _rom = _romProblem = null;
+			_revision = _origin = _rom = _romProblem = null;
 			_rowSources = Array.Empty<DofRowSource>();
 			_hasCabinet = false;
 			_leaseKeys.Clear();
@@ -215,6 +217,10 @@ namespace VisualPinball.Engine.DOF.Player
 					? "a cabinet file sets up the devices"
 					: "no cabinet file, so DOF sets up only the boards it finds") + "; device files: "
 					+ (catalog.Devices.Count == 0 ? "none" : string.Join(", ", catalog.Devices.Select(d => d.FileName))) + ".");
+				foreach (var device in catalog.CabinetDevicesWithoutIni) {
+					_application.Logger.Warn(DofCatalog.CabinetDeviceWithoutIni(device, catalog.LegacyInis));
+				}
+				LogImport(revision);
 				// the rows as the game has them, with what the user changed; read once DOF runs, off this thread
 				_rowSources = _rom == null ? Array.Empty<DofRowSource>() : catalog.Match(_rom)
 					.Select(r => (Row: r, Device: catalog.Devices.FirstOrDefault(d => d.Number == r.Device)))
@@ -234,6 +240,28 @@ namespace VisualPinball.Engine.DOF.Player
 				hold.Dispose();
 				throw;
 			}
+		}
+
+		/// <summary>
+		/// Logs where the game's configuration came from and what its import found, so a report needs no questions about
+		/// it. A file that can't be read is said, and never keeps DOF from starting.
+		/// </summary>
+		private void LogImport(DofRevision revision)
+		{
+			try {
+				_origin = revision.ReadOrigin();
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+				_application.Logger.Warn($"Where DOF revision {revision.Id} was imported from could not be read.", e);
+			}
+			string importReport;
+			try {
+				importReport = revision.ReadReport();
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+				_application.Logger.Warn($"The import report of DOF revision {revision.Id} could not be read.", e);
+				return;
+			}
+			_application.Logger.Info($"DOF configuration of revision {revision.Id}, imported from {_origin ?? "an unknown source"}"
+				+ (string.IsNullOrWhiteSpace(importReport) ? "; it has no import report." : ". Its import report:\n" + importReport.TrimEnd()));
 		}
 
 		private bool Reserve(PluginGameContext game, DofRevision revision, DofCatalog catalog, DofNativeHold hold)
@@ -754,6 +782,9 @@ namespace VisualPinball.Engine.DOF.Player
 			writer.Add("plugin", DofPluginFactory.Id);
 			writer.Add("status", State);
 			writer.Add("revision", _revision ?? "none");
+			if (_origin != null) {
+				writer.Add("revision.origin", _origin);
+			}
 			writer.Add("rom", _rom ?? "none");
 			if (_romProblem != null) {
 				writer.Add("rom.problem", _romProblem);

@@ -849,5 +849,74 @@ namespace VisualPinball.Engine.DOF.Test
 			DofGameConfig.Delete(_store.Root);
 			Assert.That(Directory.Exists(basePath), Is.False);
 		}
+
+		[Test]
+		public void ReportsTheSourceAndWhatItHeld()
+		{
+			var folder = Folder("Config", ("directoutputconfig.ini", MainIni), ("cabinet.xml", Cabinet), ("notes.txt", "hi"));
+			var report = Accepted(_importer.Import(folder, DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, $"Imported from {Path.GetFullPath(folder)}."), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Found 2 files: cabinet.xml, directoutputconfig.ini."), Is.True, report.ToString());
+			Assert.That(_store.Active.ReadReport(), Does.Contain("Imported from " + Path.GetFullPath(folder)));
+		}
+
+		[Test]
+		public void WarnsWhenAFolderDropsTheIniFilesOfAZip()
+		{
+			Accepted(_importer.Import(Zip("config.zip", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni))));
+			// an old folder with a ledcontrol file and a cabinet, imported over the zip's files
+			var report = Accepted(_importer.Import(Folder("Config64", ("ledcontrol.ini", MainIni), ("cabinet.xml", Cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, "directoutputconfig.ini, directoutputconfig51.ini of the previous one (config.zip) are no longer used"), Is.True, report.ToString());
+
+			// a merge keeps what it doesn't bring, and a replace that brings the same files drops nothing
+			report = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni))));
+			Assert.That(Has(report, DofReportSeverity.Warning, "no longer used"), Is.False, report.ToString());
+			report = Accepted(_importer.Import(Folder("Same", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni), ("cabinet.xml", Cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, "no longer used"), Is.False, report.ToString());
+
+			// a cabinet the replacing folder lacks is said too
+			report = Accepted(_importer.Import(Folder("NoCabinet", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, "its cabinet file of the previous one"), Is.True, report.ToString());
+		}
+
+		[Test]
+		public void AFolderWithOnlyTheCabinetSaysToImportTheFile()
+		{
+			var cabinetOnly = Folder("Config", ("cabinet.xml", Cabinet), ("Examples/directoutputconfig.ini", MainIni));
+			// nothing active yet: only the reason
+			var report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "has no DOF ini file");
+			Assert.That(report.RejectionReason, Does.Not.Contain("import cabinet.xml itself"));
+			Accepted(_importer.Import(Zip("config.zip", ("directoutputconfig.ini", MainIni))));
+			report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "import cabinet.xml itself instead of the folder");
+			// a rejected import replaced nothing
+			Assert.That(Has(report, DofReportSeverity.Warning, "no longer used"), Is.False, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Found 2 files: cabinet.xml, Examples/directoutputconfig.ini."), Is.True, report.ToString());
+			// and that works
+			Accepted(_importer.Import(Path.Combine(cabinetOnly, "cabinet.xml")));
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.True);
+		}
+
+		[Test]
+		public void WarnsAboutACabinetDeviceWithoutIni()
+		{
+			// the cabinet sets up device 1 (Cabinet) and device 30, but the configuration only has device 51
+			var cabinet = Cabinet.Replace("</Toys>", "<LedWizEquivalent><Name>LedWizEquivalent 30</Name><LedWizNumber>30</LedWizNumber><Outputs /></LedWizEquivalent></Toys>");
+			var report = Accepted(_importer.Import(Folder("Config", ("directoutputconfig51.ini", SecondIni), ("cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(1, false)), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, false)), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).CabinetDevicesWithoutIni, Is.EqualTo(new[] { 1, 30 }));
+
+			// a legacy ledcontrol.ini is device 1
+			report = Accepted(_importer.Import(Folder("Legacy", ("ledcontrol.ini", MainIni), ("cabinet.xml", Cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, "but no ini file is device"), Is.False, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).CabinetDevicesWithoutIni, Is.Empty);
+			// and next to ledcontrol files the missing device is named as one: a directoutputconfig file would hide them all
+			report = Accepted(_importer.Import(Folder("Legacy30", ("ledcontrol.ini", MainIni), ("cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, true)), Is.True, report.ToString());
+			Assert.That(DofCatalog.CabinetDeviceWithoutIni(30, true), Does.Contain("(ledcontrol30.ini)"));
+			var catalog = DofCatalog.Load(_store.Active);
+			Assert.That(catalog.LegacyInis, Is.True);
+			Assert.That(catalog.CabinetDevicesWithoutIni, Is.EqualTo(new[] { 30 }));
+		}
 	}
 }
