@@ -135,6 +135,44 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void ImportsADownloadedZipAsAZipOfTheUser()
+		{
+			Accepted(_importer.Import(Folder("installed", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", Cabinet)), DofImportMode.Replace));
+			var download = File.ReadAllBytes(Zip("download.zip", ("directoutputconfig.ini", Header + "afm,S7\r\n"), ("tablemappings.xml", Mappings)));
+			var report = Accepted(_importer.ImportDownload(download, DofConfigToolClient.Origin, new Dictionary<string, string> { ["PinControl 1"] = "COM9" }));
+			var revision = _store.Active;
+			Assert.That(revision.ReadOrigin(), Is.EqualTo("the DOF Config Tool"));
+			Assert.That(Has(report, DofReportSeverity.Info, "Downloaded from the DOF Config Tool."), Is.True, report.ToString());
+			Assert.That(report.ToString(), Does.Not.Contain("Imported from"), "where it was kept for the import is no place of the user's");
+			// merged: the cabinet stays, with the ports
+			Assert.That(DofCatalog.Load(revision).Rows, Is.EqualTo(new[] { new DofRomRow(1, "afm") }));
+			Assert.That(File.ReadAllText(Path.Combine(revision.ConfigDir, "Cabinet.xml")), Does.Contain("COM9"));
+			Assert.That(Directory.GetFiles(Path.Combine(_dir, "store"), "*.zip", SearchOption.AllDirectories), Is.Empty, "the download isn't kept");
+
+			Rejected(_importer.ImportDownload(Array.Empty<byte>(), DofConfigToolClient.Origin, null), "empty");
+			Rejected(_importer.ImportDownload(Encoding.ASCII.GetBytes("PK not a zip"), DofConfigToolClient.Origin, null), "");
+			// an ini the import doesn't take is none: the merge would keep the old ones and say it imported
+			var noIni = File.ReadAllBytes(Zip("no-ini.zip", ("directoutputconfig-test.ini", MainIni), ("tablemappings.xml", Mappings)));
+			Rejected(_importer.ImportDownload(noIni, DofConfigToolClient.Origin, null), "has no DOF ini file");
+			// one that nobody waits for any more doesn't become active
+			using (var cancellation = new System.Threading.CancellationTokenSource()) {
+				cancellation.Cancel();
+				Rejected(_importer.ImportDownload(download, DofConfigToolClient.Origin, null, cancellation.Token), "stopped");
+			}
+			Assert.That(_store.Active.Id, Is.EqualTo(revision.Id));
+		}
+
+		[Test]
+		public void SaysWhichDevicesAMergeNoLongerConfigures()
+		{
+			Accepted(_importer.Import(Zip("before.zip", ("directoutputconfig30.ini", MainIni), ("directoutputconfig51.ini", SecondIni), ("directoutputconfig52.ini", SecondIni))));
+			var report = Accepted(_importer.Import(Zip("after.zip", ("directoutputconfig30.ini", MainIni))));
+			Assert.That(Has(report, DofReportSeverity.Warning, "Once imported, devices 51, 52 are no longer configured"), Is.True, report.ToString());
+			report = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig30.ini", MainIni))));
+			Assert.That(Has(report, DofReportSeverity.Warning, "no longer configured"), Is.False, report.ToString());
+		}
+
+		[Test]
 		public void CatalogKnowsTheOutputsTheCabinetMaps()
 		{
 			var outputs = string.Concat(new[] { 1, 4, 2, 2000000000 }.Select(n => $"<LedWizEquivalentOutput><OutputName>Out {n}</OutputName><LedWizEquivalentOutputNumber>{n}</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>"));
