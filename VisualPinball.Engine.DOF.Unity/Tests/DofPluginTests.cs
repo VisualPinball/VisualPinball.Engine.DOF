@@ -516,8 +516,8 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		private static PluginActionResult Assign(DofTestHost host, string output, string toy)
 			=> host.Factory.AssignOutputAsync("outputs", output, toy, Request(), CancellationToken.None).Result;
 
-		private static PluginActionResult AddToy(DofTestHost host, string output, string name)
-			=> host.Factory.AddToyAsync("outputs", output, name, Request(), CancellationToken.None).Result;
+		private static PluginActionResult AddToy(DofTestHost host, string output, string name, bool rgb = false)
+			=> host.Factory.AddToyAsync("outputs", output, name, rgb, Request(), CancellationToken.None).Result;
 
 		private static PluginOutputBoard Board(DofTestHost host)
 			=> host.Factory.DescribeOutputsAsync("outputs", Request(), CancellationToken.None).Result.Boards.Single();
@@ -654,6 +654,48 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:1").Trigger, Is.EqualTo("S1"));
 			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofGameTriggers.FileName)), Is.False);
 			Assert.That(Shown(), Is.EqualTo(before), "the outputs stay as they are");
+		}
+
+		[Test]
+		public void AnOutputIsGivenANewRgbToy()
+		{
+			var host = Host();
+			host.Import(370, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			var lamp = DofToyNames.FirstPort;
+			var result = AddToy(host, "1:4", " Lamp ", true);
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Outputs 4 to 6 drive Lamp now, an RGB toy; no configuration drives it yet."));
+			var board = Board(host);
+			Assert.That(board.Outputs.Skip(3).Take(3).Select(o => (o.Id, o.Label, o.Channel)), Is.EqualTo(new[] {
+				("1:" + lamp, "Lamp", PluginOutputChannel.Red), ("1:" + (lamp + 1), "Lamp", PluginOutputChannel.Green), ("1:" + (lamp + 2), "Lamp", PluginOutputChannel.Blue) }));
+			Assert.That(board.Toys.Single(t => t.Label == "Lamp").Rgb, Is.True);
+			Assert.That(File.ReadAllText(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Does.Contain($"1:{lamp}:rgb=Lamp"));
+
+			// a toy of one output takes a port past the RGB toy's three
+			Assert.That(AddToy(host, "1:8", "Gear motor").Success, Is.True);
+			Assert.That(Board(host).Outputs[7].Id, Is.EqualTo("1:" + (lamp + 3)));
+			Assert.That(AddToy(host, "1:31", "Beacon", true).Message, Does.Contain("too close to the end"));
+			Assert.That(AddToy(host, "1:" + (lamp + 1), "Beacon").Message, Does.Contain("would split Lamp"));
+
+			// it moves as a whole
+			result = Assign(host, "1:20", "p" + lamp);
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(Board(host).Outputs.Skip(19).Take(3).Select(o => o.Channel), Is.EqualTo(new[] {
+				PluginOutputChannel.Red, PluginOutputChannel.Green, PluginOutputChannel.Blue }));
+			Assert.That(Swap(host, "1:" + (lamp + 2), Board(host).Outputs[0].Id).Message, Does.Contain("would split Lamp"));
+			Assert.That(Swap(host, "1:" + lamp, Board(host).Outputs[0].Id, 3).Success, Is.True, "all of it moves");
+			Assert.That(Board(host).Outputs.Take(3).Select(o => (o.Label, o.Channel)), Is.EqualTo(new[] {
+				("Lamp", PluginOutputChannel.Red), ("Lamp", PluginOutputChannel.Green), ("Lamp", PluginOutputChannel.Blue) }));
+
+			// a game fires it with a colour, and the toy of one output without
+			result = SetTrigger(host, "1:" + lamp, "S5 Red");
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(SetTrigger(host, "1:" + (lamp + 3), "S28 Blink").Success, Is.True);
+			Assert.That(SetTrigger(host, "1:" + (lamp + 3), "S28 Red").Success, Is.False, "a colour fires an RGB toy only");
+			var outputs = GameOutputs(host).Boards.Single().Outputs;
+			Assert.That(outputs.Where(o => o.Label == "Lamp" && o.Channel == PluginOutputChannel.Red).Select(o => (o.Trigger, o.TriggerChanged)).Single(),
+				Is.EqualTo(("S5 Red", true)));
+			Assert.That(outputs.Single(o => o.Label == "Gear motor").Trigger, Is.EqualTo("S28 Blink"));
 		}
 
 		[Test]

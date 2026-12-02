@@ -562,7 +562,7 @@ namespace VisualPinball.Engine.DOF.Player
 					ini = null;
 				}
 				var board = Board(device, detected, Reach(catalog, detected, device.Number), wiring, names);
-				var rgb = DofGameConfig.RgbStarts(device);
+				var rgb = DofGameConfig.RgbStarts(device, names);
 				foreach (var output in board.Outputs) {
 					// what drives the output is chosen and shown on the global page; here only what fires it, a note saying when
 					// the user's trigger doesn't
@@ -700,7 +700,8 @@ namespace VisualPinball.Engine.DOF.Player
 			if (ini == null) {
 				return new PluginActionResult(false, $"{entry.FileName} has no row for {row.Rom} any more.");
 			}
-			var rgb = DofGameConfig.RgbStarts(entry);
+			var names = ReadNames(store.Root) ?? DofToyNames.None;
+			var rgb = DofGameConfig.RgbStarts(entry, names);
 			var width = rgb.Contains(port) ? 3 : 1;
 			string setting = null;
 			if (trigger != null) {
@@ -720,7 +721,7 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 			}
 			var header = port <= entry.Ports.Count ? entry.Ports[port - 1]?.Trim() ?? "" : "";
-			var name = header.Length > 0 ? header : ReadNames(store.Root)?.NameOf(device, port) ?? "";
+			var name = header.Length > 0 ? header : names.NameOf(device, port) ?? "";
 			var toy = name.Length > 0 ? name : $"port {port} of device {device}";
 			lock (WiringFileLock) {
 				// a page left meanwhile changes nothing
@@ -911,7 +912,20 @@ namespace VisualPinball.Engine.DOF.Player
 			internal (string Name, PluginOutputChannel Channel) At(int port)
 			{
 				var (name, channel) = port >= 1 && port <= _ports.Count ? _ports[port - 1] : ("", PluginOutputChannel.None);
-				return name.Length > 0 || channel != PluginOutputChannel.None || port <= _portCount ? (name, channel) : (_names.NameOf(_device, port) ?? "", channel);
+				if (name.Length > 0 || channel != PluginOutputChannel.None || port <= _portCount) {
+					return (name, channel);
+				}
+				var start = AddedStart(port);
+				return start == 0 ? ("", channel)
+					: _names.IsRgb(_device, start) ? (_names.NameOf(_device, start), PluginOutputChannel.Red + (port - start))
+					: (_names.NameOf(_device, start), PluginOutputChannel.None);
+			}
+
+			// The first port of the toy the user added that a port is on, all of it past every port the configuration uses; 0 for none.
+			private int AddedStart(int port)
+			{
+				var start = _names.StartOf(_device, port);
+				return start > _portCount ? start : 0;
 			}
 
 			/// <summary>Whether the toy on these ports is on the board as a whole: each port on an output it shows, an RGB toy's in a row.</summary>
@@ -922,7 +936,7 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 
 			/// <summary>Whether a port carries a toy the user added, past every port the configuration uses.</summary>
-			internal bool Added(int port) => port > _portCount && _names.NameOf(_device, port) != null;
+			internal bool Added(int port) => port > _portCount && AddedStart(port) != 0;
 
 			/// <summary>The first port of the toy on a port: the red of an RGB toy, itself for a named one, 0 for none.</summary>
 			internal int ToyOf(int port)
@@ -949,21 +963,25 @@ namespace VisualPinball.Engine.DOF.Player
 						}
 					}
 					foreach (var port in _names.PortsOf(_device).Where(p => p > _ports.Count && p > _portCount)) {
-						yield return (port, _names.NameOf(_device, port), false);
+						yield return (port, _names.NameOf(_device, port), _names.IsRgb(_device, port));
 					}
 				}
 			}
 
 			/// <summary>
-			/// A port for a new toy: far past every port a configuration uses and every output the board shows
-			/// (<see cref="DofToyNames.FirstPort"/>), so no game drives it, a later configuration won't use it, and it drives no
-			/// output yet; and that no toy has.
+			/// The first of <paramref name="count"/> ports in a row for a new toy, three for an RGB one: far past every port a
+			/// configuration uses and every output the board shows (<see cref="DofToyNames.FirstPort"/>), so no game drives them,
+			/// a later configuration won't use them, and they drive no output yet; and that no toy has. 0 for none.
 			/// </summary>
-			internal int FreePort(DofOutputWiring wiring)
+			internal int FreePorts(DofOutputWiring wiring, int count)
 			{
-				for (var port = System.Math.Max(DofToyNames.FirstPort, System.Math.Max(_portCount, _ports.Count) + 1); port <= DofOutputWiring.MaxOutput; port++) {
+				bool Free(int port)
+				{
 					var output = wiring.OutputOf(_device, port);
-					if (_names.NameOf(_device, port) == null && (output == port || output == DofOutputWiring.Nothing)) {
+					return _names.StartOf(_device, port) == 0 && (output == port || output == DofOutputWiring.Nothing);
+				}
+				for (var port = System.Math.Max(DofToyNames.FirstPort, System.Math.Max(_portCount, _ports.Count) + 1); port + count - 1 <= DofOutputWiring.MaxOutput; port++) {
+					if (Enumerable.Range(port, count).All(Free)) {
 						return port;
 					}
 				}
@@ -1061,10 +1079,12 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			lock (WiringFileLock) {
 				var wiring = ReadWiring(store.Root);
-				if (wiring == null) {
+				// the toys the user added tell their RGB toys, which move as a whole too
+				var names = ReadNames(store.Root);
+				if (wiring == null || names == null) {
 					return new PluginActionResult(false, "The output wiring could not be read, so nothing was changed. Try again.");
 				}
-				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, null);
+				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, names);
 				var a = OutputAt(wiring, device, firstPort);
 				var b = OutputAt(wiring, device, secondPort);
 				if (count < 1 || a < 1 || b < 1 || a + count - 1 > ports.Outputs || b + count - 1 > ports.Outputs) {
@@ -1135,9 +1155,9 @@ namespace VisualPinball.Engine.DOF.Player
 					: (false, "That toy is not on this board any more.", null, null);
 			}), cancellation);
 
-		public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation)
+		public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
 			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.")
-				: ChangeOutput(output, cancellation, (ports, wiring, names, device, number) => Add(ports, wiring, names, device, number, name)), cancellation);
+				: ChangeOutput(output, cancellation, (ports, wiring, names, device, number) => Add(ports, wiring, names, device, number, name, rgb)), cancellation);
 
 		/// <summary>
 		/// Changes what an output of a device drives, by where it shows, as <paramref name="change"/> works it out from the
@@ -1244,8 +1264,10 @@ namespace VisualPinball.Engine.DOF.Player
 			return (true, where + Displaced(ports, wiring, next, device, number, moving), next, null);
 		}
 
-		// Output `number` drives a new toy of the name the user typed; what it drove then drives nothing.
-		private static (bool, string, DofOutputWiring, DofToyNames) Add(DevicePorts ports, DofOutputWiring wiring, DofToyNames names, int device, int number, string name)
+		// Output `number` drives a new toy of the name the user typed, and the next two an RGB one's green and blue; what they drove
+		// then drives nothing.
+		private static (bool, string, DofOutputWiring, DofToyNames) Add(DevicePorts ports, DofOutputWiring wiring, DofToyNames names, int device, int number, string name,
+			bool rgb)
 		{
 			var clean = DofToyNames.Clean(name);
 			if (clean.Length == 0) {
@@ -1255,18 +1277,24 @@ namespace VisualPinball.Engine.DOF.Player
 			if (same.Port > 0) {
 				return (false, $"This board has {same.Name} already: choose it from the list.", null, null);
 			}
-			var split = Split(ports, wiring, device, null, new[] { (number, 1) });
+			var count = rgb ? 3 : 1;
+			if (number + count - 1 > ports.Outputs) {
+				return (false, $"An RGB toy takes three outputs in a row: output {number} is too close to the end of the board.", null, null);
+			}
+			var split = Split(ports, wiring, device, null, new[] { (number, count) });
 			if (split != null) {
 				return (false, $"That would split {Toy(split)}: its red, green and blue move together. Choose Nothing for it first.", null, null);
 			}
-			var port = ports.FreePort(wiring);
+			var port = ports.FreePorts(wiring, count);
 			if (port == 0) {
 				return (false, "This board has no port left for a new toy.", null, null);
 			}
-			var next = wiring.Assign(device, new[] { port }, number, true);
-			var withName = names.With(device, port, clean);
-			var message = $"Output {number} drives {clean} now; no configuration drives it yet.";
-			return (true, message + Displaced(ports, wiring, next, device, number, new[] { port }), next, withName);
+			var moving = Enumerable.Range(port, count).ToArray();
+			var next = wiring.Assign(device, moving, number, true);
+			var withName = names.With(device, port, clean, rgb);
+			var message = rgb ? $"Outputs {number} to {number + 2} drive {clean} now, an RGB toy; no configuration drives it yet."
+				: $"Output {number} drives {clean} now; no configuration drives it yet.";
+			return (true, message + Displaced(ports, wiring, next, device, number, moving), next, withName);
 		}
 
 		// Where the toys the outputs from `number` on had went: to the outputs the moved ones left, or to none.
@@ -1292,7 +1320,7 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>The toys the user added, of a folder, or null when their file can't be read, after a few tries.</summary>
-		private static DofToyNames ReadNames(string root)
+		internal static DofToyNames ReadNames(string root)
 		{
 			for (var attempt = 1; ; attempt++) {
 				try {

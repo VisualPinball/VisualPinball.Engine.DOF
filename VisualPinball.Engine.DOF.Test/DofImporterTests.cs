@@ -881,6 +881,35 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void BuildsAGameCopyThatFiresTheToysTheUserAdded()
+		{
+			Accepted(_importer.Import(Zip("config.zip", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni),
+				("DirectOutputShapes.xml", Shapes), ("DirectOutputShapes.png", "png"))));
+			var revision = _store.Active;
+			var catalog = DofCatalog.Load(revision);
+			var gear = DofToyNames.FirstPort;
+			var lamp = gear + 1;
+			var names = DofToyNames.None.With(1, gear, "Gear motor").With(1, lamp, "Lamp", true);
+			var triggers = DofGameTriggers.None.With("afm", 1, gear, "S28").With("afm", 1, lamp, "L5 Red");
+			var problems = new List<string>();
+			var basePath = DofGameConfig.Build(revision, catalog, _store.Root, catalog.Match("afm_113b"), triggers, problems, names);
+			Assert.That(problems, Is.Empty, string.Join(Environment.NewLine, problems));
+			var row = DofIniRow.Read(Path.Combine(basePath, DofRevision.ConfigFolder, "directoutputconfig.ini"), "afm");
+			Assert.That(row.SettingOf(gear, 1), Is.EqualTo("S28"));
+			Assert.That(row.SettingOf(lamp, 3), Is.EqualTo("L5 Red"), "an RGB toy, on its port and the next two");
+			using (var dof = DofInstance.Create(basePath)) {
+				dof.Init(null, "afm_113b");
+				dof.Finish();
+			}
+
+			// without the names, the colour doesn't fit a port of one output
+			problems.Clear();
+			DofGameConfig.Build(revision, catalog, _store.Root, catalog.Match("afm_113b"), triggers, problems);
+			Assert.That(problems, NUnit.Framework.Has.Some.Contains($"Device 1, port {lamp}").And.Some.Contains("takes one output"));
+			DofGameConfig.Delete(_store.Root);
+		}
+
+		[Test]
 		public void ReportsTheSourceAndWhatItHeld()
 		{
 			var folder = Folder("Config", ("directoutputconfig.ini", MainIni), ("cabinet.xml", Cabinet), ("notes.txt", "hi"));

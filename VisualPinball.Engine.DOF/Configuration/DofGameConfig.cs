@@ -33,9 +33,11 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// <param name="rows">The rows the game uses, one per device (<see cref="DofCatalog.Match"/>).</param>
 		/// <param name="triggers">What the user changed.</param>
 		/// <param name="problems">Gets a line per change that could not be made, such as a row that changed since.</param>
+		/// <param name="names">The toys the user added, which tell their RGB toys.</param>
 		/// <returns>The base path for libdof, or null when the user changed none of the rows, so the game uses the revision.</returns>
 		/// <exception cref="IOException">The copy can't be written, such as when another game still uses it.</exception>
-		public static string Build(DofRevision revision, DofCatalog catalog, string root, IEnumerable<DofRomRow> rows, DofGameTriggers triggers, List<string> problems)
+		public static string Build(DofRevision revision, DofCatalog catalog, string root, IEnumerable<DofRomRow> rows, DofGameTriggers triggers, List<string> problems,
+			DofToyNames names = null)
 		{
 			var changes = (rows ?? Enumerable.Empty<DofRomRow>())
 				.Select(r => (Row: r, Settings: (triggers ?? DofGameTriggers.None).Of(r.Rom, r.Device)))
@@ -62,7 +64,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (changed == null) {
 					continue;
 				}
-				var rgb = RgbStarts(device);
+				var rgb = RgbStarts(device, names);
 				foreach (var (port, setting) in settings) {
 					var next = Change(changed, rgb, port, setting, out var problem);
 					if (next == null) {
@@ -109,6 +111,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (port >= next) {
 					starts.Add(port);
 					next = port + 3;
+				}
+			}
+			return starts;
+		}
+
+		/// <summary>
+		/// The ports where an RGB toy starts, as <see cref="RgbStarts(DofCatalogDevice)"/>, with the RGB toys the user added past
+		/// every port the configuration uses (a configuration that came to use their ports takes them).
+		/// </summary>
+		public static ISet<int> RgbStarts(DofCatalogDevice device, DofToyNames names)
+		{
+			var starts = RgbStarts(device);
+			foreach (var port in (names ?? DofToyNames.None).RgbPortsOf(device.Number)) {
+				if (port > device.PortCount) {
+					starts.Add(port);
 				}
 			}
 			return starts;

@@ -155,6 +155,21 @@ namespace VisualPinball.Engine.DOF.Test
 			var loaded = DofToyNames.Load(_root);
 			Assert.That(loaded.NameOf(1, 40), Is.EqualTo("Gear motor"));
 			Assert.That(loaded.PortsOf(2), Is.EqualTo(new[] { 33 }));
+			// an RGB toy, on its port and the next two
+			var rgb = loaded.With(1, 50, "Lamp", true);
+			Assert.That((rgb.IsRgb(1, 50), rgb.StartOf(1, 52), rgb.StartOf(1, 53), rgb.StartOf(1, 40)), Is.EqualTo((true, 50, 0, 40)));
+			rgb.Save(_root);
+			Assert.That(File.ReadAllText(Path.Combine(_root, DofToyNames.FileName)), Does.Contain("1:50:rgb=Lamp"));
+			loaded = DofToyNames.Load(_root);
+			Assert.That((loaded.NameOf(1, 50), loaded.IsRgb(1, 50), loaded.IsRgb(1, 40)), Is.EqualTo(("Lamp", true, false)));
+			Assert.That(loaded.RgbPortsOf(1), Is.EqualTo(new[] { 50 }));
+			// a later line of the port replaces the toy, and an RGB one with a toy of one output
+			File.AppendAllText(Path.Combine(_root, DofToyNames.FileName), "1:50=Motor");
+			var replaced = DofToyNames.Load(_root);
+			Assert.That((replaced.NameOf(1, 50), replaced.IsRgb(1, 50), replaced.StartOf(1, 51)), Is.EqualTo(("Motor", false, 0)));
+			Assert.That(loaded.With(1, 50, "Lamp").IsRgb(1, 50), Is.False, "named again as a toy of one output");
+			loaded = loaded.With(1, 50, "");
+			Assert.That(loaded.IsRgb(1, 50), Is.False, "gone with its name");
 			loaded.With(1, 40, " ").With(2, 33, "").Save(_root);
 			Assert.That(File.Exists(Path.Combine(_root, DofToyNames.FileName)), Is.False, "no file without a name");
 			Assert.That(DofToyNames.Clean(new string('x', 100)).Length, Is.EqualTo(DofToyNames.MaxLength));
