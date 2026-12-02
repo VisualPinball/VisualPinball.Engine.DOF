@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -78,6 +79,9 @@ namespace VisualPinball.Engine.DOF.Player
 
 		/// <summary>Creates the DOF instance of games; tests replace it.</summary>
 		internal Func<string, Session.IDofNative> NativeFactory { get; set; }
+
+		/// <summary>Sends the requests to the DOF Config Tool; the system's when null. Tests answer them.</summary>
+		internal Func<HttpMessageHandler> ConfigToolHandler { get; set; }
 
 		/// <summary>Creates the DOF instance of port tests; tests replace it.</summary>
 		internal Func<string, IDofTestNative> TestNativeFactory { get; set; }
@@ -193,11 +197,14 @@ namespace VisualPinball.Engine.DOF.Player
 		#region Schema
 
 		private static PluginSettingsSchema BuildSchema() => new PluginSettingsSchema(1,
-			new PluginSettingsGroup("Configuration", "Imports apply from the next game. VPE never contacts the DOF Config Tool.",
+			new PluginSettingsGroup("Configuration", "Imports apply from the next game. VPE contacts the DOF Config Tool only when you download your configuration with your API key.",
 				new PluginField("ActiveConfig", "Active configuration", SettingKind.Info) { Provider = "configuration" },
 				new PluginField("ShowImport", "Show details", SettingKind.Action) { Provider = "show-import", AttachTo = "ActiveConfig" },
 				new PluginField("Rollback", "Undo last import", SettingKind.Action) { Provider = "rollback", AttachTo = "ActiveConfig" }),
-			new PluginSettingsGroup("Import from the Config Tool", "Download your directoutputconfig.zip from the DOF Config Tool with your browser. Importing it replaces the files it contains and keeps the rest, such as your cabinet file.",
+			new PluginSettingsGroup("Import from the Config Tool", "Download your configuration from the DOF Config Tool with your cabinet's API key, or import the directoutputconfig.zip you downloaded with your browser. Importing replaces the ini files and the other files it contains, and keeps the rest, such as your cabinet file.",
+				new PluginField("ConfigToolKey", "API key", SettingKind.Text) { Default = "", Secret = true,
+					Description = "Your cabinet's API key, from the Cabinets page of the DOF Config Tool. It is kept in your settings on this computer and sent to the Config Tool when you download." },
+				new PluginField("ConfigToolDownload", "Download and import", SettingKind.Action) { Provider = "import-config-tool", AttachTo = "ConfigToolKey" },
 				new PluginField("ImportZip", "Zip or file", SettingKind.File) { Default = "", FullWidth = true,
 					Description = "A directoutputconfig.zip, or a single file such as Cabinet.xml." },
 				new PluginField("ImportZipAction", "Import", SettingKind.Action) { Provider = "import-zip", AttachTo = "ImportZip" }),
@@ -1481,6 +1488,7 @@ namespace VisualPinball.Engine.DOF.Player
 				switch (action) {
 					case "import-zip": return Import(request.Settings.String("ImportZip").Trim(), DofImportMode.Merge, request.Settings, "Choose the zip or file to import.");
 					case "import-folder": return Import(request.Settings.String("ImportFolder").Trim(), DofImportMode.Replace, request.Settings, "Choose the folder to import.");
+					case "import-config-tool": return ImportFromConfigTool(request.Settings, cancellation);
 					case "show-import": return ShowImport();
 					case "rollback":
 						return Store.Rollback()
@@ -1507,10 +1515,35 @@ namespace VisualPinball.Engine.DOF.Player
 			var overrides = SerialOverrides(settings);
 			var report = new DofImporter(Store).Import(source, mode, overrides);
 			Logger.Info("[DOF] Import of " + source + ":\n" + report);
+			return Imported(report, overrides, "Imported.");
+		}
+
+		/// <summary>Downloads the cabinet's configuration from the DOF Config Tool with its API key, and imports it as a zip of it.</summary>
+		private PluginActionResult ImportFromConfigTool(PluginSettingsSnapshot settings, CancellationToken cancellation)
+		{
+			var key = settings.String("ConfigToolKey").Trim();
+			var problem = DofConfigToolClient.CheckKey(key);
+			if (problem != null) {
+				return new PluginActionResult(false, problem);
+			}
+			byte[] zip;
+			using (var client = new DofConfigToolClient("VisualPinballEngine-DOF/" + Descriptor.Version, ConfigToolHandler?.Invoke())) {
+				// on a worker already (RunActionAsync)
+				zip = client.DownloadAsync(key, cancellation).GetAwaiter().GetResult();
+			}
+			// the ports go into the import itself, as for a zip
+			var overrides = SerialOverrides(settings);
+			var report = new DofImporter(Store).ImportDownload(zip, DofConfigToolClient.Origin, overrides, cancellation);
+			Logger.Info($"[DOF] Import of {zip.Length} bytes from {DofConfigToolClient.Origin}:\n{report}");
+			return Imported(report, overrides, "Downloaded and imported.");
+		}
+
+		private static PluginActionResult Imported(DofImportReport report, IReadOnlyDictionary<string, string> overrides, string done)
+		{
 			if (!report.Accepted) {
 				return new PluginActionResult(false, "Not imported: " + (report.RejectionReason ?? "the configuration could not be published."));
 			}
-			var message = new StringBuilder("Imported. It applies from the next game.");
+			var message = new StringBuilder(done + " It applies from the next game.");
 			if (overrides.Count > 0) {
 				message.Append(" Your serial ports were applied where the cabinet has those controllers.");
 			}

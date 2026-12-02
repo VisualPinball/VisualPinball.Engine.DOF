@@ -1260,6 +1260,73 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			yield return host.Await(host.Plugin.StopGameAsync(CancellationToken.None), "stop");
 			AssertDofIsFree("nothing is held");
 		}
+
+		#region Config Tool
+
+		/// <summary>Answers the requests to the Config Tool as a test says, and keeps them; nothing leaves the machine.</summary>
+		private sealed class ConfigTool : System.Net.Http.HttpMessageHandler
+		{
+			public readonly List<string> Asked = new List<string>();
+			public Func<System.Net.Http.HttpResponseMessage> Answer;
+
+			protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellation)
+			{
+				lock (Asked) {
+					Asked.Add(request.RequestUri.ToString());
+				}
+				return Task.FromResult(Answer());
+			}
+		}
+
+		private static byte[] ConfigZip(string row)
+		{
+			using var memory = new MemoryStream();
+			using (var zip = new System.IO.Compression.ZipArchive(memory, System.IO.Compression.ZipArchiveMode.Create, true)) {
+				using var writer = new StreamWriter(zip.CreateEntry("directoutputconfig.ini").Open());
+				writer.Write("[version]\r\nversion=1\r\n\r\n[Colors DOF]\r\nWhite=#FFFFFFFF\r\n\r\n[Variables DOF]\r\n\r\n[Config DOF]\r\n" + row + "\r\n");
+			}
+			return memory.ToArray();
+		}
+
+		[Test]
+		public void DownloadsTheCabinetsConfigurationWithItsKey()
+		{
+			var host = Host();
+			host.Import(381, "vpetest,S1");
+			var before = host.Factory.Store.Active.Id;
+			var tool = new ConfigTool();
+			host.Factory.ConfigToolHandler = () => tool;
+			var field = DofPluginFactory.SettingsSchema.Groups.SelectMany(g => g.Fields).Single(f => f.Id == "ConfigToolKey");
+			Assert.That(field.Secret, Is.True, "the key shows as dots");
+
+			// no key: nothing is sent
+			var refused = host.Factory.RunActionAsync("import-config-tool", Request(), CancellationToken.None).Result;
+			Assert.That((refused.Success, refused.Message), Is.EqualTo((false, DofConfigToolClient.CheckKey(""))));
+			Assert.That(tool.Asked, Is.Empty);
+
+			// a key the Config Tool doesn't know: the configuration stays
+			tool.Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized) {
+				Content = new System.Net.Http.StringContent("API Error: Invalid API key passed") };
+			var settings = new JObject { ["ConfigToolKey"] = " Key0123456789 " };
+			var unknown = host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result;
+			Assert.That(unknown.Success, Is.False);
+			Assert.That(unknown.Message, Does.Contain("doesn't know this API key").And.Not.Contain("Key0123456789"));
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(before));
+
+			// the cabinet's zip, merged as a zip the user imports: the cabinet file stays
+			tool.Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(ConfigZip("vpetest,S2")) };
+			var result = host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result;
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Downloaded and imported."));
+			Assert.That(tool.Asked.Last(), Is.EqualTo("https://configtool.vpuniverse.com/api.php?query=getconfig&apikey=Key0123456789"));
+			var revision = host.Factory.Store.Active;
+			Assert.That(revision.Id, Is.Not.EqualTo(before));
+			Assert.That(revision.ReadOrigin(), Is.EqualTo(DofConfigToolClient.Origin));
+			Assert.That(File.ReadAllText(Path.Combine(revision.ConfigDir, "directoutputconfig.ini")), Does.Contain("vpetest,S2"));
+			Assert.That(DofCatalog.Load(revision).HasCabinet, Is.True);
+		}
+
+		#endregion
 	}
 
 	/// <summary>A port test's DOF instance that records its calls, with controller units that confirm the gate as told.</summary>

@@ -155,14 +155,24 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// Makes a revision active; the active one becomes the previous one, older ones are deleted unless leased. Both
 		/// change in one step: if it throws, nothing changed.
 		/// </summary>
-		internal void Activate(DofRevision revision)
+		/// <param name="revision">The revision to make active.</param>
+		/// <param name="expectedActive">
+		/// The revision that must be the active one, empty for none, or null for any: false and nothing changes when another
+		/// one is, such as one another Player sharing the folder activated meanwhile.
+		/// </param>
+		internal bool Activate(DofRevision revision, string expectedActive = null, System.Threading.CancellationToken cancellation = default)
 		{
 			lock (_lock) {
 				var (active, previous) = ReadPointers();
+				// under the lock: what is stopped now never becomes active
+				if (cancellation.IsCancellationRequested || (expectedActive != null && (active ?? "") != expectedActive)) {
+					return false;
+				}
 				WritePointers(revision.Id, active != null && active != revision.Id ? active : previous);
 				_pending.Remove(revision.Id);
 			}
 			Prune();
+			return true;
 		}
 
 		/// <summary>Deletes a revision an import created and did not activate.</summary>

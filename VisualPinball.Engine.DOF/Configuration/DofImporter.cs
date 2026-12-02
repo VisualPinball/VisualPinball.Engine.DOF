@@ -10,6 +10,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Xml.Linq;
 
 namespace VisualPinball.Engine.DOF.Configuration
@@ -93,6 +94,43 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// without a serial port, is reported and skipped.
 		/// </param>
 		public DofImportReport Import(string source, DofImportMode mode, IReadOnlyDictionary<string, string> serialOverrides)
+			=> Import(source, mode, serialOverrides, null, CancellationToken.None);
+
+		/// <summary>
+		/// Imports a Config Tool zip that was downloaded rather than chosen as a file, such as with the cabinet's API key
+		/// (see <see cref="DofConfigToolClient"/>). It is merged as a zip the user imports is.
+		/// </summary>
+		/// <param name="zip">The zip's bytes.</param>
+		/// <param name="origin">Where it came from, for the configuration's details, such as <see cref="DofConfigToolClient.Origin"/>.</param>
+		/// <param name="serialOverrides">As for <see cref="Import(string, DofImportMode, IReadOnlyDictionary{string, string})"/>.</param>
+		/// <param name="cancellation">Stops the import before it becomes the active configuration.</param>
+		public DofImportReport ImportDownload(byte[] zip, string origin, IReadOnlyDictionary<string, string> serialOverrides, CancellationToken cancellation = default)
+		{
+			if (zip == null || zip.Length == 0) {
+				var empty = new DofImportReport { Origin = origin };
+				empty.Error("The download is empty.");
+				return empty;
+			}
+			string holder = null;
+			try {
+				holder = _store.CreateStaging();
+				var path = Path.Combine(holder, "directoutputconfig.zip");
+				File.WriteAllBytes(path, zip);
+				return Import(path, DofImportMode.Merge, serialOverrides, origin, cancellation);
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+				var failed = new DofImportReport { Origin = origin };
+				failed.Error($"Keeping the download failed: {e.Message}");
+				return failed;
+			} finally {
+				if (holder != null) {
+					DofConfigStore.TryDelete(holder);
+				}
+			}
+		}
+
+		/// <param name="downloadedFrom">Where a downloaded zip came from, which the report names instead of the file it was kept in; null for a file of the user.</param>
+		private DofImportReport Import(string source, DofImportMode mode, IReadOnlyDictionary<string, string> serialOverrides, string downloadedFrom,
+			CancellationToken cancellation)
 		{
 			var report = new DofImportReport();
 			if (string.IsNullOrEmpty(source) || (!File.Exists(source) && !Directory.Exists(source))) {
@@ -104,9 +142,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 			if (name.Length == 0) {
 				name = source;
 			}
-			report.Origin = Directory.Exists(source) ? $"the folder {name}" : name;
-			// the whole path: a report must tell which of two folders of the same name it was
-			report.Info(DofReportTopic.Files, $"Imported from {Path.GetFullPath(source)}.");
+			if (downloadedFrom != null) {
+				report.Origin = downloadedFrom;
+				report.Info(DofReportTopic.Files, $"Downloaded from {downloadedFrom}.");
+			} else {
+				report.Origin = Directory.Exists(source) ? $"the folder {name}" : name;
+				// the whole path: a report must tell which of two folders of the same name it was
+				report.Info(DofReportTopic.Files, $"Imported from {Path.GetFullPath(source)}.");
+			}
 			var staging = _store.CreateStaging();
 			try {
 				var input = Path.Combine(staging, "in");
@@ -124,6 +167,11 @@ namespace VisualPinball.Engine.DOF.Configuration
 				report.Info(DofReportTopic.Files, Found(input));
 				var imported = Classify(input, report);
 				if (report.HasErrors) {
+					return report;
+				}
+				if (downloadedFrom != null && imported.Inis.Count == 0) {
+					// a zip of the Config Tool always has them: without, the merge would keep the ones of before and say it imported
+					report.Error($"The download from {downloadedFrom} has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini) to import.");
 					return report;
 				}
 				var active = _store.Active;
@@ -146,7 +194,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 				// Write adds it here, once libdof accepted the configuration: a rejected one leaves the previous one in use.
 				// Ahead of what validation adds: the import's confirmation shows the first warning.
 				var replaced = mode == DofImportMode.Replace && active != null ? Replaced(active, config) : null;
-				Write(config, report, replaced, report.Entries.Count);
+				if (cancellation.IsCancellationRequested) {
+					// nobody waits for it any more, such as the settings that were left
+					report.Error(Stopped);
+					return report;
+				}
+				Write(config, report, replaced, report.Entries.Count, cancellation: cancellation);
 				return report;
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is DofException) {
 				report.Error($"Reading the import failed: {e.Message}");
@@ -193,6 +246,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 				DofConfigStore.TryDelete(staging);
 			}
 		}
+
+		private const string Stopped = "The import was stopped.";
 
 		/// <summary>
 		/// Sets the serial port of the cabinet's controllers in a copy of the cabinet file in the staging folder. Strict, a
@@ -920,6 +975,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (old.Inis.Count > 0) {
 					kept.Add("the ini files");
 				}
+			} else {
+				// the ini files go together: a device the import has none for is no longer driven
+				var dropped = old.Inis.Keys.Where(device => !imported.Inis.ContainsKey(device)).ToList();
+				if (dropped.Count > 0) {
+					// said before the import is checked: it may still be refused
+					report.Warning(DofReportTopic.Files, "Once imported, " + (dropped.Count == 1 ? $"device {dropped[0]} is" : $"devices {string.Join(", ", dropped)} are")
+						+ " no longer configured: the import has no ini file for " + (dropped.Count == 1 ? "it" : "them") + ", and its ini files replace all of the previous ones.");
+				}
 			}
 			if (imported.GlobalConfig == null && old.GlobalConfig != null) {
 				imported.GlobalConfig = old.GlobalConfig;
@@ -1205,7 +1268,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		/// <param name="replaced">A warning that only holds once the revision is active, see <see cref="Replaced"/>.</param>
 		/// <param name="replacedAt">Where in the report it goes.</param>
-		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0)
+		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0, CancellationToken cancellation = default)
 		{
 			var revision = _store.CreateRevision();
 			var published = false;
@@ -1278,7 +1341,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (!string.IsNullOrEmpty(report.Origin)) {
 					File.WriteAllText(Path.Combine(revision.BasePath, DofRevision.OriginFile), report.Origin, new UTF8Encoding(false));
 				}
-				_store.Activate(revision);
+				if (!_store.Activate(revision, cancellation: cancellation)) {
+					report.Error(Stopped);
+					return;
+				}
 				published = true;
 				report.Revision = revision.Id;
 			} finally {
