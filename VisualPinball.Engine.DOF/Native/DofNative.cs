@@ -15,7 +15,7 @@ namespace VisualPinball.Engine.DOF.Native
 	internal static class DofNative
 	{
 		public const string Library = "VpeDof";
-		public const int AbiVersion = 9;
+		public const int AbiVersion = 10;
 
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		public delegate void LogCallback(int level, IntPtr message, IntPtr user);
@@ -79,6 +79,9 @@ namespace VisualPinball.Engine.DOF.Native
 
 		[DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "vpe_dof_test_toy")]
 		public static extern int TestToy(IntPtr dof, int device, int port, int value, byte[] toy, int toySize);
+
+		[DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "vpe_dof_test_pixels")]
+		public static extern int TestPixels(IntPtr dof, byte[] toy, byte[] rgb, int count);
 
 		[DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "vpe_dof_describe")]
 		public static extern int Describe(IntPtr dof, StringCallback callback, IntPtr user);

@@ -171,7 +171,7 @@ namespace VisualPinball.Engine.DOF.Test
 		[Test]
 		public void ReportsAbiAndLibdofVersion()
 		{
-			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(9));
+			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(10));
 			Assert.That(DofLibrary.LibdofVersion, Does.Match(@"^\d+\.\d+\.\d+"));
 		}
 
@@ -529,6 +529,36 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(dof.Describe().Devices.Single().Count, Is.EqualTo(10), "the description starts at port 1");
 			dof.Finish();
 			Assert.That(dof.TestToy(1, 9, 255, out _), Is.EqualTo(DofStatus.InvalidState), "after finish");
+		}
+
+		[Test]
+		public void PixelTestLightsSinglePointsAsGiven()
+		{
+			var strip = Unit("ArtNetStrip");
+			strip.Ports = false;
+			// a strip one point high in RGB order with libdof's Linear curve: the points are the LEDs on the wire
+			using var config = new TestConfig().GlobalConfig()
+				.Cabinet(8, new Dictionary<int, string> { [1] = "Probe" }, TestConfig.LedStrip("Probe", strip, 6, 1), strip);
+			using var dof = DofInstance.Create(config.Root);
+			dof.SetOutputGate(false);
+			dof.SetConnectTests(false);
+			dof.Init(null, null);
+			Assert.That(dof.TestPixels("Probe", new byte[] { 255, 0, 0, 0, 255, 0, 0, 0, 200 }), Is.EqualTo(DofStatus.Ok));
+			var opening = _capture.Mark(strip.Universe);
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var lit = ExpectIndex(strip.Universe, f => f[0] == 255 && f[4] == 255 && f[8] == 200, "red, green and blue on the first three LEDs", opening);
+			Assert.That(_capture.Frames(strip.Universe)[lit].Take(18), Is.EqualTo(new byte[] { 255, 0, 0, 0, 255, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0 }),
+				"nothing else, and nothing past them");
+
+			Assert.That(dof.TestPixels("Probe", null), Is.EqualTo(DofStatus.Ok));
+			var cleared = _capture.Mark(strip.Universe);
+			ExpectIndex(strip.Universe, f => f.Take(18).All(v => v == 0), "cleared, the strip is dark", Math.Max(cleared, lit + 1));
+
+			Assert.That(dof.TestPixels("Nothing", new byte[] { 1, 2, 3 }), Is.EqualTo(DofStatus.InvalidArgument), "no toy of the name");
+			Assert.That(dof.TestPixels("Probe", new byte[7 * 3]), Is.EqualTo(DofStatus.InvalidArgument), "more colours than points");
+			Assert.That(dof.TestPixels("LedWizEquivalent 1", new byte[] { 1, 2, 3 }), Is.EqualTo(DofStatus.NotSupported), "no colour matrix");
+			dof.Finish();
+			Assert.That(dof.TestPixels("Probe", null), Is.EqualTo(DofStatus.InvalidState), "after finish");
 		}
 
 		[Test]

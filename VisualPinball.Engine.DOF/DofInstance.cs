@@ -488,6 +488,39 @@ namespace VisualPinball.Engine.DOF
 			return (DofStatus)status;
 		}
 
+		/// <summary>
+		/// Lights single points of a colour matrix toy of the cabinet, such as an LED strip, by its name, through the output
+		/// gate: the colours (red, green, blue for each point) go to the points from the top left along the rows, on the layer
+		/// <see cref="TestToy"/> uses, and the points after them are transparent; no colours clears it. The strip's
+		/// arrangement, colour order, brightness and fading curve apply, so a strip one point high with the arrangement
+		/// LeftRightTopDown, colour order RGB, brightness 100 and fading curve Linear sends the colours to its LEDs as given.
+		/// Nothing is dimmed: light only a few points brightly.
+		/// </summary>
+		/// <remarks>Only for an instance initialized without a table and ROM, as <see cref="TestToy"/>.</remarks>
+		/// <param name="toy">The toy's name in the cabinet file.</param>
+		/// <param name="rgb">Three bytes for each point; its length is a multiple of three.</param>
+		/// <returns>
+		/// <see cref="DofStatus.InvalidArgument"/> for no toy of the name or more colours than points;
+		/// <see cref="DofStatus.NotSupported"/> for a toy that is no colour matrix; <see cref="DofStatus.InvalidState"/> before
+		/// init, after finish, or on an instance initialized with a table or ROM.
+		/// </returns>
+		public DofStatus TestPixels(string toy, byte[] rgb)
+		{
+			if (toy == null) {
+				throw new ArgumentNullException(nameof(toy));
+			}
+			rgb ??= Array.Empty<byte>();
+			if (rgb.Length % 3 != 0) {
+				throw new ArgumentException("Three bytes for each point.", nameof(rgb));
+			}
+			EnterOrThrow();
+			try {
+				return (DofStatus)DofNative.TestPixels(_dof, Utf8.Encode(toy), rgb, rgb.Length / 3);
+			} finally {
+				Leave();
+			}
+		}
+
 		/// <summary>The output controllers and toys, after <see cref="Init"/>.</summary>
 		public DofCabinetDescription Describe()
 		{
