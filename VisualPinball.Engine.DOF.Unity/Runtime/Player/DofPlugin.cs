@@ -484,6 +484,8 @@ namespace VisualPinball.Engine.DOF.Player
 			try {
 				var rows = catalog.Match(_rom);
 				var triggers = DofGameTriggers.Load(root);
+				// the toys the user added tell their RGB toys; without them, a colour for one is a problem, the rest still applies
+				var names = DofPluginFactory.ReadNames(root) ?? DofToyNames.None;
 				// The settings page changes the rows of the ROM it finds without a running game. The game may play a compatible
 				// ROM, or have a name for DOF, with rows of their own: on a port where the user's trigger of those doesn't apply,
 				// the page's does, where it applies on the page.
@@ -498,7 +500,7 @@ namespace VisualPinball.Engine.DOF.Player
 					foreach (var row in rows.Where(r => device != null && r.Device == pageRow.Device && !string.Equals(r.Rom, pageRow.Rom, StringComparison.OrdinalIgnoreCase)).Take(1)) {
 						var path = Path.Combine(revision.ConfigDir, device.FileName);
 						var (own, page) = (DofIniRow.Read(path, row.Rom), DofIniRow.Read(path, pageRow.Rom));
-						var rgb = DofGameConfig.RgbStarts(device);
+						var rgb = DofGameConfig.RgbStarts(device, names);
 						foreach (var (port, setting) in triggers.Of(pageRow.Rom, pageRow.Device)) {
 							var mine = triggers.SettingOf(row.Rom, row.Device, port);
 							if (own == null || page == null || mine != null && DofGameConfig.Change(own, rgb, port, mine, out _) != null) {
@@ -513,7 +515,7 @@ namespace VisualPinball.Engine.DOF.Player
 						}
 					}
 				}
-				var basePath = DofGameConfig.Build(revision, catalog, root, rows, triggers, problems);
+				var basePath = DofGameConfig.Build(revision, catalog, root, rows, triggers, problems, names);
 				foreach (var problem in problems) {
 					_application.Logger.Warn("A trigger you changed for this game is not applied: " + problem);
 				}
