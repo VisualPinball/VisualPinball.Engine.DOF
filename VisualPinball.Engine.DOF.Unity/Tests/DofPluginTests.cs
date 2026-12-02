@@ -620,6 +620,43 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void PutsTheOutputsBackAsThePanelFoundThem()
+		{
+			var host = Host();
+			host.Import(369, "vpetest,S1,0,E2 White,S2", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\",\"\",\"\",\"Shaker\"");
+			Assert.That(Assign(host, "1:14", "p1").Success, Is.True);
+			string Shown() => string.Join(";", Board(host).Outputs.Select(o => $"{o.Id}={o.Toy}/{o.Note}")) + "|" + string.Join(";", Board(host).Toys.Select(t => t.Label));
+			var before = Shown();
+			var wiring = File.ReadAllBytes(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName));
+			var snapshot = host.Factory.SnapshotOutputsAsync("outputs", Request(), CancellationToken.None).Result;
+
+			// what the panel changes: a toy moved, a new one added
+			Assert.That(Assign(host, "1:2", "p6").Success, Is.True);
+			Assert.That(AddToy(host, "1:6", "Gear motor").Success, Is.True);
+			Assert.That(Shown(), Is.Not.EqualTo(before));
+
+			var restored = host.Factory.RestoreOutputsAsync("outputs", snapshot, Request(), CancellationToken.None).Result;
+			Assert.That(restored.Success, Is.True, restored.Message);
+			Assert.That(restored.Message, Does.StartWith("The outputs drive what they did before."));
+			Assert.That(Shown(), Is.EqualTo(before), "the new toy is gone too");
+			Assert.That(File.ReadAllBytes(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.EqualTo(wiring));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Is.False, "no toys were added before");
+			Assert.That(host.Factory.RestoreOutputsAsync("outputs", snapshot, Request(), CancellationToken.None).Result.Message, Is.EqualTo("Nothing was changed."));
+
+			// a game's triggers, apart from the outputs
+			var triggers = host.Factory.SnapshotOutputsAsync(DofPluginFactory.GameOutputsProvider, GameRequest(), CancellationToken.None).Result;
+			Assert.That(SetTrigger(host, "1:1", "S28").Success, Is.True);
+			Assert.That(host.Factory.RestoreOutputsAsync("outputs", triggers, Request(), CancellationToken.None).Result.Success, Is.False, "another field's");
+			Assert.That(host.Factory.RestoreOutputsAsync(DofPluginFactory.GameOutputsProvider, "garbage", GameRequest(), CancellationToken.None).Result.Success, Is.False);
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:1").Trigger, Is.EqualTo("S28"), "nothing put back from what isn't a snapshot");
+			restored = host.Factory.RestoreOutputsAsync(DofPluginFactory.GameOutputsProvider, triggers, GameRequest(), CancellationToken.None).Result;
+			Assert.That(restored.Success, Is.True, restored.Message);
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:1").Trigger, Is.EqualTo("S1"));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofGameTriggers.FileName)), Is.False);
+			Assert.That(Shown(), Is.EqualTo(before), "the outputs stay as they are");
+		}
+
+		[Test]
 		public void TheSerialPortsFollowTheCabinet()
 		{
 			var host = Host();

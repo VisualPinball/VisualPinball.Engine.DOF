@@ -28,7 +28,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -1483,6 +1483,189 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			Logger.Info("[DOF] The output wiring was reset.");
 			return new PluginActionResult(true, "Every output has what the configuration puts on it again. " + WhenItApplies());
+		}
+
+		#endregion
+
+		#region Snapshots
+
+		private const string SnapshotHeader = "dof-outputs 1";
+
+		/// <summary>
+		/// The files a field's panel changes: the wiring and the toys the user added for the outputs, what fires them for the
+		/// game's; wiring before toys, so a toy put back on an output never goes without its name for long.
+		/// </summary>
+		private static string[] SnapshotFiles(string provider) => provider == "outputs" ? new[] { DofOutputWiring.FileName, DofToyNames.FileName }
+			: provider == GameOutputsProvider ? new[] { DofGameTriggers.FileName }
+			: null;
+
+		public Task<string> SnapshotOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
+			=> Task.Run(() => SnapshotOutputs(provider, cancellation), cancellation);
+
+		public Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation)
+			=> Task.Run(() => RestoreOutputs(provider, snapshot, cancellation), cancellation);
+
+		/// <summary>The field's files as they are, each as its bytes or as missing, under the provider's name.</summary>
+		private string SnapshotOutputs(string provider, CancellationToken cancellation)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			var files = SnapshotFiles(provider) ?? throw new ArgumentException("Unknown DOF outputs.", nameof(provider));
+			var root = Store.Root;
+			var text = new StringBuilder(SnapshotHeader).Append('\n').Append(provider).Append('\n');
+			lock (WiringFileLock) {
+				foreach (var file in files) {
+					var bytes = ReadSnapshotFile(Path.Combine(root, file));
+					text.Append(file).Append('\t').Append(bytes == null ? "-" : Convert.ToBase64String(bytes)).Append('\n');
+				}
+			}
+			return text.ToString();
+		}
+
+		/// <summary>Puts the field's files back as the snapshot has them: the ones that changed, all of them or none.</summary>
+		private PluginActionResult RestoreOutputs(string provider, string snapshot, CancellationToken cancellation)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			var files = SnapshotFiles(provider);
+			if (files == null) {
+				return new PluginActionResult(false, "Unknown DOF outputs.");
+			}
+			var kept = ParseSnapshot(provider, snapshot, files);
+			if (kept == null) {
+				return new PluginActionResult(false, "What the outputs were is not known, so nothing was put back.");
+			}
+			var root = Store.Root;
+			lock (WiringFileLock) {
+				cancellation.ThrowIfCancellationRequested();
+				// what changed, each file written next to its place first: a folder that can't take them changes nothing
+				var changed = new List<(string Path, byte[] Now, byte[] Before)>();
+				try {
+					foreach (var file in files) {
+						var path = Path.Combine(root, file);
+						var now = ReadSnapshotFile(path);
+						var before = kept[file];
+						if (now == null ? before == null : before != null && now.SequenceEqual(before)) {
+							continue;
+						}
+						changed.Add((path, now, before));
+						if (before != null) {
+							Directory.CreateDirectory(root);
+							File.WriteAllBytes(path + ".tmp", before);
+						}
+					}
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					Logger.Warn(e, "[DOF] Putting the outputs back failed.");
+					foreach (var (path, _, _) in changed) {
+						TryDelete(path + ".tmp");
+					}
+					return new PluginActionResult(false, "Not put back: " + e.Message);
+				}
+				if (changed.Count == 0) {
+					return new PluginActionResult(true, "Nothing was changed.");
+				}
+				// a page left meanwhile changes nothing
+				if (cancellation.IsCancellationRequested) {
+					foreach (var (path, _, _) in changed) {
+						TryDelete(path + ".tmp");
+					}
+					cancellation.ThrowIfCancellationRequested();
+				}
+				var done = new List<(string Path, byte[] Now)>();
+				try {
+					foreach (var (path, now, before) in changed) {
+						PutSnapshotFile(path, before);
+						done.Add((path, now));
+					}
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					Logger.Warn(e, "[DOF] Putting the outputs back failed.");
+					// what was put back already goes back to what it was, so nothing is half undone
+					foreach (var (path, now) in done.AsEnumerable().Reverse()) {
+						try {
+							if (now != null) {
+								File.WriteAllBytes(path + ".tmp", now);
+							}
+							PutSnapshotFile(path, now);
+						} catch (Exception again) when (again is IOException || again is UnauthorizedAccessException) {
+							Logger.Warn(again, $"[DOF] Undoing the putting back of {Path.GetFileName(path)} failed.");
+						}
+					}
+					foreach (var (path, _, _) in changed) {
+						TryDelete(path + ".tmp");
+					}
+					return new PluginActionResult(false, "Not put back: " + e.Message);
+				} finally {
+					ForgetWiring();
+				}
+			}
+			Logger.Info($"[DOF] The {(provider == "outputs" ? "outputs" : "game triggers")} are as they were again.");
+			return new PluginActionResult(true, provider == "outputs"
+				? "The outputs drive what they did before. " + WhenItApplies()
+				: "The toys fire as they did before." + (DofOwnership.InUse ? " A running game keeps what it started with: it applies from the next game." : ""));
+		}
+
+		/// <summary>The files of a snapshot of the provider, by name, null for a missing one; or null when it isn't one.</summary>
+		private static Dictionary<string, byte[]> ParseSnapshot(string provider, string snapshot, string[] files)
+		{
+			var lines = (snapshot ?? "").Split('\n');
+			if (lines.Length != files.Length + 3 || lines[0] != SnapshotHeader || lines[1] != provider || lines[lines.Length - 1].Length != 0) {
+				return null;
+			}
+			var kept = new Dictionary<string, byte[]>();
+			for (var i = 0; i < files.Length; i++) {
+				var parts = lines[i + 2].Split('\t');
+				if (parts.Length != 2 || parts[0] != files[i]) {
+					return null;
+				}
+				if (parts[1] == "-") {
+					kept[files[i]] = null;
+					continue;
+				}
+				try {
+					kept[files[i]] = Convert.FromBase64String(parts[1]);
+				} catch (FormatException) {
+					return null;
+				}
+			}
+			return kept;
+		}
+
+		// A file's bytes, or null when there is none; a few tries, as for the wiring.
+		private static byte[] ReadSnapshotFile(string path)
+		{
+			for (var attempt = 1; ; attempt++) {
+				try {
+					return File.Exists(path) ? File.ReadAllBytes(path) : null;
+				} catch (IOException) when (attempt < 3) {
+					Thread.Sleep(20);
+				}
+			}
+		}
+
+		// Puts a file written next to its place in it in one step, as the files save themselves, or deletes it for null.
+		private static void PutSnapshotFile(string path, byte[] bytes)
+		{
+			if (bytes == null) {
+				if (File.Exists(path)) {
+					File.Delete(path);
+				}
+				return;
+			}
+			var temp = path + ".tmp";
+			if (File.Exists(path)) {
+				File.Replace(temp, path, null);
+			} else {
+				File.Move(temp, path);
+			}
+		}
+
+		private static void TryDelete(string path)
+		{
+			try {
+				if (File.Exists(path)) {
+					File.Delete(path);
+				}
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+				Logger.Warn(e, $"[DOF] {Path.GetFileName(path)} could not be removed.");
+			}
 		}
 
 		#endregion
