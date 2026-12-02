@@ -113,15 +113,26 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		/// <param name="port">The toy's first port.</param>
 		/// <param name="width">How many ports it takes: 3 for an RGB toy, else 1.</param>
-		public string SettingOf(int port, int width)
+		public string SettingOf(int port, int width) => SettingOf(port, width, _shown);
+
+		/// <summary>
+		/// As <see cref="SettingOf(int, int)"/>, with the configuration's variables replaced by what they stand for, as libdof
+		/// reads it: what a user's own trigger can say.
+		/// </summary>
+		public string ResolvedSettingOf(int port, int width) => SettingOf(port, width, _resolved);
+
+		/// <summary>The settings of all its columns, the variables replaced; one per column, empty for a column with none.</summary>
+		public IEnumerable<string> ResolvedSettings => _resolved.Skip(1).Select(column => IsNothing(column) ? "" : column.Trim());
+
+		private string SettingOf(int port, int width, IReadOnlyList<string> columns)
 		{
 			if (!TryCover(port, width, out var first, out var count)) {
 				return null;
 			}
-			if (count == 0 || Enumerable.Range(first, count).All(i => IsNothing(_shown[i]))) {
+			if (count == 0 || Enumerable.Range(first, count).All(i => IsNothing(columns[i]))) {
 				return "";
 			}
-			return count == 1 ? _shown[first].Trim() : null;
+			return count == 1 ? columns[first].Trim() : null;
 		}
 
 		/// <summary>

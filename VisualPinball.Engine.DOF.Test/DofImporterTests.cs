@@ -149,6 +149,38 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void AStripOfTheCabinetTakesThreeOutputs()
+		{
+			var cabinet = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Cabinet><Name>Test</Name><OutputControllers /><Toys>"
+				+ "<LedStrip><Name>Undercab</Name><Width>1</Width><Height>60</Height></LedStrip>"
+				+ "<LedWizEquivalent><Name>LedWizEquivalent 30</Name><LedWizNumber>30</LedWizNumber><Outputs>"
+				+ "<LedWizEquivalentOutput><OutputName>Undercab</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>"
+				+ "</Outputs></LedWizEquivalent></Toys></Cabinet>\r\n";
+			// nothing lights the strip yet: the ini alone can't tell it from three single outputs
+			Accepted(_importer.Import(Folder("Strip", ("Config/cabinet.xml", cabinet), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			var catalog = DofCatalog.Load(_store.Active);
+			var device = catalog.Devices.Single();
+			Assert.That(device.RgbPorts, Is.EqualTo(new[] { 4 }));
+			// named as the cabinet names it, all three outputs on the board, so it can be given triggers
+			Assert.That(device.Ports[3], Is.EqualTo("Undercab"));
+			Assert.That(device.PortCount, Is.EqualTo(6));
+		}
+
+		[Test]
+		public void AStripDoesNotTakeOutputsTheConfigurationUses()
+		{
+			var cabinet = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Cabinet><Name>Test</Name><OutputControllers /><Toys>"
+				+ "<LedStrip><Name>Undercab</Name><Width>1</Width><Height>60</Height></LedStrip>"
+				+ "<LedWizEquivalent><Name>LedWizEquivalent 30</Name><LedWizNumber>30</LedWizNumber><Outputs>"
+				+ "<LedWizEquivalentOutput><OutputName>Undercab</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>"
+				+ "</Outputs></LedWizEquivalent></Toys></Cabinet>\r\n";
+			// a solenoid on port 5, where the strip's green would be: the strip stays one output and the solenoid keeps its own
+			Accepted(_importer.Import(Folder("Strip", ("Config/cabinet.xml", cabinet), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,S12,0\r\n"))));
+			var catalog = DofCatalog.Load(_store.Active);
+			Assert.That(catalog.Devices.Single().RgbPorts, Is.Empty);
+		}
+
+		[Test]
 		public void RelocatesAWindowsAuthoredConfiguration()
 		{
 			_importer.WindowsPortNames = false;

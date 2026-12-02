@@ -28,7 +28,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -513,37 +513,79 @@ namespace VisualPinball.Engine.DOF.Player
 		internal const string GameOutputsProvider = "game-outputs";
 
 		/// <summary>
-		/// The boards a game has rows on, each toy with what fires it in the game; and for a PinMAME game, its solenoids, lamps
-		/// and switches by the names the table gives them, to pick from.
+		/// The boards a game has rows on, each toy with what fires it in the game; and the game's solenoids, lamps and switches
+		/// by the names the table gives them, to pick from, with those the configuration uses in the game that it doesn't name.
 		/// </summary>
 		private async Task<PluginOutputMap> DescribeGameOutputsAsync(PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
 		{
-			var map = await Task.Run(() => DescribeGameOutputs(request, leases, cancellation), cancellation).ConfigureAwait(false);
+			var (map, configured) = await Task.Run(() => DescribeGameOutputs(request, leases, cancellation), cancellation).ConfigureAwait(false);
+			if (!map.TriggersEditable) {
+				return map;
+			}
+			// a table's mappings name what a gamelogic engine numbers as the configuration does: those with a number
+			IReadOnlyList<PluginGameOutput> named = Array.Empty<PluginGameOutput>();
 			var path = request?.Package?.Path;
-			if (map.TriggersEditable && request.Game?.Provider == "pinmame" && !string.IsNullOrEmpty(path)) {
+			if (!string.IsNullOrEmpty(path)) {
 				try {
-					map.GameOutputs = GameOutputsOf(await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false));
+					named = GameOutputsOf(await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false));
 				} catch (Exception e) when (!(e is OperationCanceledException)) {
 					Logger.Warn(e, "[DOF] The switches, coils and lamps of " + path + " could not be read.");
 				}
 			}
+			map.GameOutputs = WithConfigured(named, configured);
 			return map;
 		}
 
-		private PluginOutputMap DescribeGameOutputs(PluginChoiceRequest request, PluginOutputLeases leases, CancellationToken cancellation)
+		/// <summary>
+		/// The game's outputs, those the configuration fires a toy with marked, and those it uses that the game doesn't list
+		/// added; when the game lists none, all it uses, not known to be missing.
+		/// </summary>
+		internal static IReadOnlyList<PluginGameOutput> WithConfigured(IReadOnlyList<PluginGameOutput> named, IEnumerable<string> configured)
+		{
+			var used = new HashSet<string>(configured ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+			var result = new List<PluginGameOutput>();
+			foreach (var output in named) {
+				output.Configured = used.Remove(output.Trigger);
+				result.Add(output);
+			}
+			foreach (var trigger in used.Where(t => t.Length > 1 && t[0] != '$').OrderBy(t => "SLGWE".IndexOf(char.ToUpperInvariant(t[0])))
+				.ThenBy(t => t.Length).ThenBy(t => t, StringComparer.Ordinal)) {
+				result.Add(new PluginGameOutput(trigger.ToUpperInvariant(), "") { Kind = KindOf(trigger), Configured = true, Present = named.Count == 0 });
+			}
+			return result;
+		}
+
+		private static PluginGameOutputKind KindOf(string trigger) => char.ToUpperInvariant(trigger[0]) switch {
+			'S' => PluginGameOutputKind.Coil,
+			'L' => PluginGameOutputKind.Lamp,
+			'G' => PluginGameOutputKind.Gi,
+			'W' => PluginGameOutputKind.Switch,
+			_ => PluginGameOutputKind.Other
+		};
+
+		public PluginTriggerParse Parse(string trigger) => DofTriggerSyntax.Parse(trigger);
+
+		public string Format(IReadOnlyList<PluginTriggerRule> rules) => DofTriggerSyntax.Format(rules);
+
+		// the map, and what of the game the configuration fires toys with in it
+		private (PluginOutputMap, IReadOnlyCollection<string>) DescribeGameOutputs(PluginChoiceRequest request, PluginOutputLeases leases,
+			CancellationToken cancellation)
 		{
 			cancellation.ThrowIfCancellationRequested();
 			var store = Store;
 			using var lease = store.AcquireForReading();
 			var revision = lease?.Revision;
+			var none = Array.Empty<string>();
 			if (revision == null) {
-				return new PluginOutputMap(Array.Empty<PluginOutputBoard>(), "Import a DOF configuration to see what fires the toys in this game.");
+				return (new PluginOutputMap(Array.Empty<PluginOutputBoard>(), "Import a DOF configuration to see what fires the toys in this game."), none);
 			}
 			var catalog = CatalogOf(revision);
 			var (_, rows, problem) = GameRows(request, catalog);
 			if (rows.Count == 0) {
-				return new PluginOutputMap(Array.Empty<PluginOutputBoard>(), problem);
+				return (new PluginOutputMap(Array.Empty<PluginOutputBoard>(), problem), none);
 			}
+			var configured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			var colors = new List<PluginNamedColor>();
 			var detected = DetectedBoards(catalog);
 			var wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
 			var names = ReadNames(store.Root) ?? DofToyNames.None;
@@ -563,6 +605,12 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 				var board = Board(device, detected, Reach(catalog, detected, device.Number), wiring, names);
 				var rgb = DofGameConfig.RgbStarts(device, names);
+				foreach (var setting in ini?.ResolvedSettings ?? Enumerable.Empty<string>()) {
+					configured.UnionWith(DofTriggerSyntax.Parse(setting).Rules.SelectMany(r => r.Sources));
+				}
+				foreach (var color in device.Colors.Where(c => colors.All(known => !string.Equals(known.Name, c.Name, StringComparison.OrdinalIgnoreCase)))) {
+					colors.Add(new PluginNamedColor(color.Name, color.Red, color.Green, color.Blue));
+				}
 				foreach (var output in board.Outputs) {
 					// what drives the output is chosen and shown on the global page; here only what fires it, a note saying when
 					// the user's trigger doesn't
@@ -579,8 +627,17 @@ namespace VisualPinball.Engine.DOF.Player
 					var applies = saved != null && ini != null && DofGameConfig.Change(ini, rgb, port, saved, out _) != null;
 					// one saved on the green or blue of an RGB toy, from before an import made one of it, is reset with the toy
 					var inside = width == 3 && (triggers.SettingOf(row.Rom, device.Number, port + 1) != null || triggers.SettingOf(row.Rom, device.Number, port + 2) != null);
-					output.Trigger = applies ? DofIniRow.Fit(saved, width == 3, out _) : ini?.SettingOf(port, width) ?? "";
+					// as libdof reads it, the configuration's variables replaced: what the user's own can say too
+					output.ConfiguredTrigger = ini?.ResolvedSettingOf(port, width) ?? "";
+					output.Trigger = applies ? DofIniRow.Fit(saved, width == 3, out _) : output.ConfiguredTrigger;
 					output.TriggerChanged = saved != null || inside;
+					if (catalog.CabinetStrips.TryGetValue((device.Number, port), out var strip)) {
+						output.ToyKind = PluginOutputToyKind.Area;
+						output.ToyColumns = strip.Width;
+						output.ToyRows = strip.Height;
+					} else {
+						output.ToyKind = width == 3 ? PluginOutputToyKind.Rgb : PluginOutputToyKind.Single;
+					}
 					if (saved != null && !applies || inside) {
 						output.Note = "Yours doesn't fit";
 					}
@@ -590,7 +647,7 @@ namespace VisualPinball.Engine.DOF.Player
 				board.AcceptsNewToys = false;
 				boards.Add(board);
 			}
-			return new PluginOutputMap(boards, problem, leases == null ? NoTestsYet : "") { TriggersEditable = boards.Count > 0 };
+			return (new PluginOutputMap(boards, problem, leases == null ? NoTestsYet : "") { TriggersEditable = boards.Count > 0, Colors = colors }, configured);
 		}
 
 		/// <summary>
@@ -614,7 +671,7 @@ namespace VisualPinball.Engine.DOF.Player
 
 
 		/// <summary>
-		/// What of a game can fire a toy, from the table's mappings of a PinMAME game: its solenoids, flashers on solenoids,
+		/// What of a game can fire a toy, from the table's mappings of a game numbered as the configuration does: its solenoids, flashers on solenoids,
 		/// lamps, GI strings and switches, by number, each with the first name the table gives it.
 		/// </summary>
 		internal static IReadOnlyList<PluginGameOutput> GameOutputsOf(MappingConfig mappings)
@@ -640,7 +697,7 @@ namespace VisualPinball.Engine.DOF.Player
 				.GroupBy(o => (o.Letter, o.Number))
 				.Select(g => (g.Key.Letter, g.Key.Number, Label: g.Select(o => o.Label).FirstOrDefault(l => l.Length > 0) ?? ""))
 				.OrderBy(o => order.IndexOf(o.Letter)).ThenBy(o => o.Number)
-				.Select(o => new PluginGameOutput(o.Letter + o.Number.ToString(CultureInfo.InvariantCulture), o.Label))
+				.Select(o => new PluginGameOutput(o.Letter + o.Number.ToString(CultureInfo.InvariantCulture), o.Label) { Kind = KindOf(o.Letter.ToString()) })
 				.ToList();
 		}
 
@@ -715,8 +772,9 @@ namespace VisualPinball.Engine.DOF.Player
 				if (DofGameConfig.Change(ini, rgb, port, setting, out var unfit) == null) {
 					return new PluginActionResult(false, unfit);
 				}
-				// what the configuration says is no change
-				if (string.Equals(setting, ini.SettingOf(port, width), StringComparison.Ordinal)) {
+				// what the configuration says is no change, also with its variables replaced
+				if (string.Equals(setting, ini.SettingOf(port, width), StringComparison.Ordinal)
+					|| string.Equals(setting, ini.ResolvedSettingOf(port, width), StringComparison.Ordinal)) {
 					setting = null;
 				} else if (setting.Length > 0) {
 					// kept as the user wrote it, fitted where it is used (DofGameConfig.Change): a colour that only fitting it to an RGB
