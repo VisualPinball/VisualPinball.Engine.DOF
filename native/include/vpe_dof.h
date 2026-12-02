@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /// Version of this ABI. Bumped on every incompatible change; the managed binding refuses a library with another one.
-#define VPE_DOF_ABI_VERSION 9
+#define VPE_DOF_ABI_VERSION 10
 
 enum vpe_dof_status
 {
@@ -164,6 +164,18 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 /// VPE_DOF_NOT_SUPPORTED for a toy the test can't light, such as a LedWiz equivalent; VPE_DOF_INVALID_STATE before
 /// init, after finish, or with a table.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, int32_t port, int32_t value, char* toy, int32_t toy_size);
+
+/// Lights single points of a colour matrix toy of the cabinet, such as an LED strip, by its name, for setting up strips:
+/// `count` colours of three bytes each (red, green, blue) for the points from the top left along the rows (x = i % width,
+/// y = i / width), on the layer vpe_dof_test_toy uses, and the points after them transparent; a count of 0 clears it.
+/// The strip's arrangement, colour order, brightness and fading curve apply as they do to effects, so a strip one point
+/// high with the arrangement LeftRightTopDown, colour order RGB, brightness 100 and fading curve Linear sends the colours
+/// as given to its LEDs in their order. Nothing is dimmed: light only a few points brightly. Runs on DOF's main thread,
+/// whose cabinet update sends it, and goes through the output gate. Only for an instance initialized without a table and
+/// ROM, as vpe_dof_test_toy. VPE_DOF_INVALID_ARGUMENT for no toy of the name, a negative count, more colours than points
+/// or no colours for a count; VPE_DOF_NOT_SUPPORTED for a toy that is no colour matrix; VPE_DOF_INVALID_STATE before
+/// init, after finish, or with a table.
+VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_pixels(vpe_dof* dof, const char* toy_name, const uint8_t* rgb, int32_t count);
 
 /// Routes the ports of an ini device (the N of directoutputconfigN.ini) to other outputs of its LedWiz equivalent, for
 /// cabling that differs from the configuration: port i + 1 drives the output port targets[i] drives in the cabinet, its

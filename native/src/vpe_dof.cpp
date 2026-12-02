@@ -807,6 +807,35 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_toy(vpe_dof* dof, int32_t device, 
 	}
 }
 
+VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_pixels(vpe_dof* dof, const char* toy_name, const uint8_t* rgb, int32_t count)
+{
+	// as vpe_dof_test_toy: only without a table, whose effects could use the test's layer
+	if (!IsRunning(dof) || dof->hasTable)
+		return VPE_DOF_INVALID_STATE;
+	if (!toy_name || !*toy_name || count < 0 || (count > 0 && !rgb))
+		return VPE_DOF_INVALID_ARGUMENT;
+	try
+	{
+		DOF::Cabinet* cabinet = dof->pinball->GetCabinet();
+		DOF::ToyList* toys = cabinet ? cabinet->GetToys() : nullptr;
+		// the cabinet's toys and their size are fixed after init
+		DOF::IToy* target = toys ? toys->FindByName(toy_name) : nullptr;
+		if (!target)
+			return VPE_DOF_INVALID_ARGUMENT;
+		auto* matrix = dynamic_cast<DOF::IMatrixToy<DOF::RGBAColor>*>(target);
+		if (!matrix)
+			return VPE_DOF_NOT_SUPPORTED;
+		if (static_cast<int64_t>(count) > static_cast<int64_t>(matrix->GetWidth()) * matrix->GetHeight())
+			return VPE_DOF_INVALID_ARGUMENT;
+		std::vector<uint8_t> colours(rgb, rgb + static_cast<size_t>(count) * 3);
+		return dof->pinball->Post([target, colours = std::move(colours)]() { vpe_dof_toys::SetPixels(target, colours); }) ? VPE_DOF_OK : VPE_DOF_INVALID_STATE;
+	}
+	catch (...)
+	{
+		return VPE_DOF_ERROR;
+	}
+}
+
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_set_output_map(vpe_dof* dof, int32_t device, const int32_t* targets, int32_t count)
 {
 	if (!dof || device < 1 || device > 999 || count < 0 || count > 4096 || (count > 0 && !targets))

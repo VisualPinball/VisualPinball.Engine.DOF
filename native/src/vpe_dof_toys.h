@@ -6,6 +6,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
+#include <vector>
 
 #include "cab/toys/IAnalogAlphaToy.h"
 #include "cab/toys/IMatrixToy.h"
@@ -68,6 +70,34 @@ template <typename Element> void Fill(DOF::IMatrixToy<Element>* matrix, const El
 		for (int x = 0; x < width; x++)
 			matrix->SetElement(TestLayer, x, y, value);
 	}
+}
+
+// Sets the test layer of a colour matrix, such as an LED strip, to colours, three bytes (red, green, blue) for each point
+// from the top left along the rows (x = i % width, y = i / width); the points after them are transparent, so no colours
+// clears it. Run on DOF's main thread, as Light. Returns false for a toy that is no colour matrix.
+inline bool SetPixels(DOF::IToy* toy, const std::vector<uint8_t>& rgb)
+{
+	auto* matrix = dynamic_cast<DOF::IMatrixToy<DOF::RGBAColor>*>(toy);
+	if (!matrix)
+		return false;
+	const int width = matrix->GetWidth();
+	const int height = matrix->GetHeight();
+	const int count = static_cast<int>(rgb.size() / 3);
+	for (int y = 0; y < height; y++)
+	{
+		for (int x = 0; x < width; x++)
+		{
+			const int i = y * width + x;
+			matrix->SetElement(TestLayer, x, y, i < count ? DOF::RGBAColor(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 255) : DOF::RGBAColor());
+		}
+	}
+	// as Light: a group passes its layers on when it updates
+	if (dynamic_cast<DOF::RGBAToyGroup*>(toy))
+	{
+		if (auto* group = dynamic_cast<DOF::IToyUpdatable*>(toy))
+			group->UpdateToy();
+	}
+	return true;
 }
 
 // Sets the toy's test layer for `value` (0 to 255), or clears it with 0, as KindOf says. Run on DOF's main thread: its
