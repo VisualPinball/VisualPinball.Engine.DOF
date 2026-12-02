@@ -20,14 +20,18 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public IReadOnlyList<string> Ports { get; }
 		/// <summary>The ROM names of its rows, in file order.</summary>
 		public IReadOnlyList<string> Roms { get; }
-		/// <summary>The ports (from 1) where an RGB toy starts, which takes it and the next two; see <see cref="DofIniFile.RgbPorts"/>.</summary>
+		/// <summary>The ports (from 1) where an RGB toy starts, which takes it and the next two; see <see cref="DofIniFile.RgbPorts"/>, and
+		/// those of the cabinet's strips.</summary>
 		public IReadOnlyList<int> RgbPorts { get; }
 		/// <summary>How many ports the file uses: the header's, or as far as a row reaches when that is further.</summary>
 		public int PortCount { get; }
+		/// <summary>The colours the file defines, which its settings name.</summary>
+		public IReadOnlyList<DofColor> Colors { get; }
 
 		internal DofCatalogDevice(int number, string fileName, IReadOnlyList<string> ports, IReadOnlyList<string> roms,
-			IReadOnlyList<int> rgbPorts = null, int portExtent = 0)
+			IReadOnlyList<int> rgbPorts = null, int portExtent = 0, IReadOnlyList<DofColor> colors = null)
 		{
+			Colors = colors ?? Array.Empty<DofColor>();
 			Number = number;
 			FileName = fileName;
 			Ports = ports;
@@ -67,6 +71,27 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 	}
 
+	/// <summary>An LED strip or matrix of the cabinet file, which an output of a LedWiz equivalent names.</summary>
+	public sealed class DofCatalogStrip
+	{
+		/// <summary>Its name, which the LedWiz equivalent's output names.</summary>
+		public string Name { get; }
+		/// <summary>How many LEDs it has across; 0 when the file doesn't say.</summary>
+		public int Width { get; }
+		/// <summary>How many LEDs it has down; 0 when the file doesn't say.</summary>
+		public int Height { get; }
+		/// <summary>How its LEDs run, such as <c>TopDownLeftRight</c>, as written; empty when the file doesn't say.</summary>
+		public string Arrangement { get; }
+
+		internal DofCatalogStrip(string name, int width, int height, string arrangement)
+		{
+			Name = name;
+			Width = width;
+			Height = height;
+			Arrangement = arrangement ?? "";
+		}
+	}
+
 	/// <summary>What a revision contains, for the settings UI and the per-game bindings.</summary>
 	public sealed class DofCatalog
 	{
@@ -100,6 +125,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// outputs even where no ini row puts anything on them.
 		/// </summary>
 		public IReadOnlyDictionary<int, int> CabinetOutputs { get; private set; } = new Dictionary<int, int>();
+
+		/// <summary>
+		/// The LED strips and matrices the cabinet file's LedWiz equivalents put on their outputs, by ini device and output: a
+		/// setting on that port lights an area of it.
+		/// </summary>
+		public IReadOnlyDictionary<(int Device, int Port), DofCatalogStrip> CabinetStrips { get; private set; } = new Dictionary<(int, int), DofCatalogStrip>();
 
 		/// <summary>
 		/// The highest output a cabinet file's LedWiz equivalent counts for: larger numbers are no controller's, and would
@@ -136,6 +167,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var cabinetControllers = new List<DofCatalogController>();
 			var hasCabinet = false;
 			var cabinetOutputs = new Dictionary<int, int>();
+			var cabinetStrips = new Dictionary<(int, int), DofCatalogStrip>();
 			var cabinetDevices = new SortedSet<int>();
 			var mappings = new List<KeyValuePair<string, string>>();
 			var legacy = new List<DofIniFile>();
@@ -166,6 +198,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 							cabinetOutputs[device] = Math.Max(output, cabinetOutputs.TryGetValue(device, out var known) ? known : 0);
 						}
 						cabinetDevices.UnionWith(CabinetDevices(xml));
+						foreach (var pair in Strips(xml)) {
+							cabinetStrips[pair.Key] = pair.Value;
+						}
 						break;
 					case DofXmlKind.TableMappings:
 						foreach (var mapping in DofXml.Children(xml.Root, "Mapping")) {
@@ -182,7 +217,23 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var inis = current.Count > 0 ? current : legacy;
 			var rows = new List<DofRomRow>();
 			foreach (var ini in inis.OrderBy(i => i.Device)) {
-				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, ini.PortNames, ini.Roms, ini.RgbPorts, ini.PortExtent));
+				// a strip of the cabinet takes three outputs like an RGB toy, also where the configuration lights nothing on it yet, and
+				// is named as the cabinet names it where the configuration doesn't: where the configuration leaves its green and blue
+				// free, as libdof takes an RGB toy (see DofIniFile.RgbPorts), and no RGB toy of it overlaps
+				var rgbPorts = new SortedSet<int>(ini.RgbPorts);
+				var names = ini.PortNames.ToList();
+				var extent = ini.PortExtent;
+				foreach (var pair in cabinetStrips.Where(s => s.Key.Item1 == ini.Device).OrderBy(s => s.Key.Item2)) {
+					var port = pair.Key.Item2;
+					if (!rgbPorts.Contains(port) && (ini.PortInUse(port + 1) || ini.PortInUse(port + 2) || rgbPorts.Any(p => System.Math.Abs(p - port) <= 2))) {
+						continue;
+					}
+					rgbPorts.Add(port);
+					while (names.Count < port) names.Add("");
+					if (string.IsNullOrWhiteSpace(names[port - 1])) names[port - 1] = pair.Value.Name;
+					extent = Math.Max(extent, port + 2);
+				}
+				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, names, ini.Roms, rgbPorts.ToList(), extent, ini.Colors));
 				rows.AddRange(ini.Roms.Select(r => new DofRomRow(ini.Device, r)));
 			}
 			// libdof lists the ini files in directory order, which differs between file systems; a stable sort by device
@@ -191,6 +242,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return new DofCatalog(revision, devices, effective ?? rows, effective != null, mappings, revision.TableConfigs, cabinetControllers) {
 				HasCabinet = hasCabinet,
 				CabinetOutputs = cabinetOutputs,
+				CabinetStrips = cabinetStrips,
 				CabinetDevicesWithoutIni = cabinetDevices.Where(d => devices.All(i => i.Number != d)).ToList(),
 				LegacyInis = current.Count == 0 && legacy.Count > 0,
 			};
@@ -225,6 +277,38 @@ namespace VisualPinball.Engine.DOF.Configuration
 				.Distinct()
 				.OrderBy(d => d)
 				.ToList();
+		}
+
+		/// <summary>The LED strips of a cabinet file, by the LedWiz equivalent outputs that name them.</summary>
+		internal static IReadOnlyDictionary<(int Device, int Port), DofCatalogStrip> Strips(System.Xml.Linq.XDocument xml)
+		{
+			var result = new Dictionary<(int, int), DofCatalogStrip>();
+			if (xml.Root == null || DofXml.LiteralName(xml.Root) != "Cabinet") {
+				return result;
+			}
+			var toys = DofXml.FirstChild(xml.Root, "Toys")?.Elements().ToList() ?? new List<System.Xml.Linq.XElement>();
+			var strips = new Dictionary<string, DofCatalogStrip>(StringComparer.OrdinalIgnoreCase);
+			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedStrip")) {
+				var name = DofXml.Value(toy, "Name")?.Trim();
+				if (string.IsNullOrEmpty(name) || strips.ContainsKey(name)) {
+					continue;
+				}
+				int.TryParse(DofXml.Value(toy, "Width"), out var width);
+				int.TryParse(DofXml.Value(toy, "Height"), out var height);
+				strips[name] = new DofCatalogStrip(name, Math.Max(0, width), Math.Max(0, height), DofXml.Value(toy, "LedStripArrangement")?.Trim());
+			}
+			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent")) {
+				if (!int.TryParse(DofXml.Value(toy, "LedWizNumber"), out var device)) {
+					continue;
+				}
+				foreach (var output in DofXml.Children(DofXml.FirstChild(toy, "Outputs"), "LedWizEquivalentOutput")) {
+					if (int.TryParse(DofXml.Value(output, "LedWizEquivalentOutputNumber"), out var number) && number > 0 && number <= MaxCabinetOutput
+						&& strips.TryGetValue(DofXml.Value(output, "OutputName")?.Trim() ?? "", out var strip)) {
+						result[(device, number)] = strip;
+					}
+				}
+			}
+			return result;
 		}
 
 		/// <summary>The outputs a cabinet file's LedWiz equivalents map, each with the ini device it stands for.</summary>

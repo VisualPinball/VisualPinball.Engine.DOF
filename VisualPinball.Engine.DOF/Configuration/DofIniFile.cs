@@ -46,11 +46,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public IReadOnlyList<int> RgbPorts { get; private set; } = Array.Empty<int>();
 		/// <summary>The last port (from 1) the header names or a row reaches, counted like <see cref="RgbPorts"/>; 0 without either.</summary>
 		public int PortExtent { get; private set; }
+		// the ports (from 1) where a row puts a setting libdof keeps
+		private HashSet<int> _usedPorts = new();
+
+		/// <summary>Whether the configuration takes a port (from 1): the header names it, or a row puts a setting on it that libdof keeps.</summary>
+		public bool PortInUse(int port) => port >= 1 && (port <= PortNames.Count && !string.IsNullOrWhiteSpace(PortNames[port - 1]) || _usedPorts.Contains(port));
 		/// <summary>Sections libdof does not know; their lines are ignored.</summary>
 		public IReadOnlyList<string> UnknownSections { get; private set; } = Array.Empty<string>();
 		public bool HasVersionSection { get; private set; }
 		/// <summary>Whether the file has a <c>[Colors DOF]</c> or <c>[Colors LedWiz]</c> section. Without one, DOF skips the whole file.</summary>
 		public bool HasColorSection { get; private set; }
+		/// <summary>
+		/// The colours its colour sections define, in file order, the first of a name only: <c>Name=#RRGGBB</c>, or
+		/// <c>Name=r,g,b</c> with each from 0 to 48, as libdof reads them (ColorConfig).
+		/// </summary>
+		public IReadOnlyList<DofColor> Colors { get; private set; } = Array.Empty<DofColor>();
 
 		private DofIniFile(string name, int device, bool legacy)
 		{
@@ -127,6 +137,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			IReadOnlyList<string> dofHeader = null, outsHeader = null;
 			var variables = new List<string>();
 			var tableVariables = new List<string>();
+			var colors = new List<DofColor>();
 			var unknown = new List<string>();
 			string section = null;
 			var configFound = false;
@@ -176,6 +187,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 					// DOF reads the colours only from a section with at least one line, comments not counted.
 					if (line[0] != '#' && (string.Equals(section, "[Colors DOF]", StringComparison.OrdinalIgnoreCase) || string.Equals(section, "[Colors LedWiz]", StringComparison.OrdinalIgnoreCase))) {
 						HasColorSection = true;
+						if (DofColor.TryParse(line, out var color) && colors.All(c => !string.Equals(c.Name, color.Name, StringComparison.OrdinalIgnoreCase))) {
+							colors.Add(color);
+						}
 						continue;
 					}
 					if (line[0] != '#' && string.Equals(section, "[Variables DOF]", StringComparison.OrdinalIgnoreCase)) {
@@ -217,6 +231,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			}
 			Roms = roms;
 			UnknownSections = unknown;
+			Colors = colors;
 		}
 
 		private void ReadPorts(IEnumerable<string> rows, IReadOnlyList<KeyValuePair<string, string>> variables,
@@ -226,6 +241,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			// without a header, the columns a row writes are all there is to tell the board's size, its 0s too
 			var extent = 0;
 			var reaches = new List<(int Extent, List<int> Starts)>();
+			var used = new HashSet<int>();
 			var roms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			foreach (var row in rows) {
 				var columns = Split(Resolve(row, variables, tableVariables), ',');
@@ -247,6 +263,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 					if (colour) {
 						starts.Add(port);
 					}
+					if (settings.Any(c => c != null)) {
+						used.Add(port);
+					}
 					port += colour ? 3 : 1;
 					// a column of settings libdof drops, such as 0, numbers its port but puts nothing on it: past the header, the
 					// Config Tool's 0s say nothing about the board
@@ -258,6 +277,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				extent = Math.Max(extent, port - 1);
 				reaches.Add((reached, starts));
 			}
+			_usedPorts = used;
 			if (PortNames.Count == 0) {
 				RgbPorts = rgb.ToArray();
 				PortExtent = extent;
