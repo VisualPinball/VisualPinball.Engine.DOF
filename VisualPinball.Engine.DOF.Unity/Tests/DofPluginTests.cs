@@ -522,6 +522,12 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		private static PluginOutputBoard Board(DofTestHost host)
 			=> host.Factory.DescribeOutputsAsync("outputs", Request(), CancellationToken.None).Result.Boards.Single();
 
+		private static PluginActionResult SetRgb(DofTestHost host, string output, bool rgb)
+			=> host.Factory.SetToyRgbAsync("outputs", output, rgb, Request(), CancellationToken.None).Result;
+
+		private static PluginActionResult Light(DofTestHost host, string output, byte red, byte green, byte blue)
+			=> host.Factory.TestOutputColorAsync("outputs", output, red, green, blue, Request(), CancellationToken.None).Result;
+
 		[Test]
 		public void AnOutputIsGivenAToyOrNothing()
 		{
@@ -696,6 +702,71 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(outputs.Where(o => o.Label == "Lamp" && o.Channel == PluginOutputChannel.Red).Select(o => (o.Trigger, o.TriggerChanged)).Single(),
 				Is.EqualTo(("S5 Red", true)));
 			Assert.That(outputs.Single(o => o.Label == "Gear motor").Trigger, Is.EqualTo("S28 Blink"));
+		}
+
+		[Test]
+		public void AnAddedToyBecomesAnRgbToyAndBack()
+		{
+			var host = Host();
+			host.Import(370, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			var first = DofToyNames.FirstPort;
+			Assert.That(AddToy(host, "1:4", "Beacon").Success, Is.True);
+			Assert.That(AddToy(host, "1:8", "Gear motor").Success, Is.True);
+			Assert.That(Board(host).Outputs[7].Id, Is.EqualTo("1:" + (first + 3)), "a toy of one output keeps the two ports after it free");
+			var toys = Board(host).Toys;
+			Assert.That(toys.Where(t => t.Label == "Beacon").Select(t => (t.Rgb, t.RgbChangeable)).Single(), Is.EqualTo((false, true)));
+			Assert.That(toys.Single(t => t.Label == "Knocker").RgbChangeable, Is.False, "the configuration's toys are as it has them");
+
+			var result = SetRgb(host, "1:" + first, true);
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(result.Message, Does.StartWith("Outputs 4 to 6 drive Beacon now, an RGB toy."));
+			Assert.That(Board(host).Outputs.Skip(3).Take(3).Select(o => (o.Label, o.Channel)), Is.EqualTo(new[] {
+				("Beacon", PluginOutputChannel.Red), ("Beacon", PluginOutputChannel.Green), ("Beacon", PluginOutputChannel.Blue) }));
+			Assert.That(File.ReadAllText(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Does.Contain($"1:{first}:rgb=Beacon"));
+			Assert.That(SetRgb(host, "1:" + first, true).Message, Does.Contain("an RGB toy already"));
+			// a game's trigger without a colour fires it as an RGB toy and as one of one output
+			Assert.That(SetTrigger(host, "1:" + first, "S28").Success, Is.True);
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:" + first).Trigger, Is.EqualTo("S28 #FFFFFF"));
+
+			// back by its green, which drives nothing then, nor does its blue
+			result = SetRgb(host, "1:" + (first + 1), false);
+			Assert.That(result.Success, Is.True, result.Message);
+			var outputs = Board(host).Outputs;
+			Assert.That((outputs[3].Label, outputs[3].Channel, outputs[4].Toy, outputs[5].Toy, outputs[4].Id), Is.EqualTo(("Beacon", PluginOutputChannel.None, "", "", "1:-5")));
+			Assert.That(File.ReadAllText(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Does.Contain($"1:{first}=Beacon"));
+			var game = GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:" + first);
+			Assert.That((game.Trigger, game.Note), Is.EqualTo(("S28", "")), "the trigger still fires it");
+
+			// not over another toy, nor past the board, nor a toy of the configuration
+			Assert.That(Assign(host, "1:-6", "p1").Success, Is.True);
+			Assert.That(SetRgb(host, "1:" + first, true).Message, Does.Contain("Output 6 drives Knocker"));
+			Assert.That(Assign(host, "1:31", "p" + first).Success, Is.True);
+			Assert.That(SetRgb(host, "1:" + first, true).Message, Does.Contain("the board ends at output 32"));
+			Assert.That(SetRgb(host, "1:2", true).Message, Does.Contain("The configuration makes Shaker a toy of one output"));
+			Assert.That(SetRgb(host, "1:-5", true).Success, Is.False, "an output that drives nothing");
+		}
+
+		[Test]
+		public void AnRgbToyIsTestedInAColour()
+		{
+			var native = new RecordingTestNative();
+			var host = Host();
+			host.Factory.TestNativeFactory = _ => native;
+			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
+			host.Import(333, "vpetest,S1", "COM10", "\"Rom\",\"Flasher\"");
+			var lamp = DofToyNames.FirstPort;
+			Assert.That(AddToy(host, "1:4", "Lamp", true).Success, Is.True);
+			native.Calls.Clear();
+
+			// by any of its three outputs
+			var result = Light(host, "1:" + (lamp + 1), 255, 128, 0);
+			Assert.That(result.Success, Is.True, result.Message);
+			Assert.That(native.Calls.SkipWhile(c => c != "confirmed").Skip(1).TakeWhile(c => c != "finish"), Is.EqualTo(new[] {
+				$"1:{lamp}=255", $"1:{lamp + 1}=128", $"1:{lamp + 2}=0", "gate:open", "gate:closed", $"1:{lamp}=0", $"1:{lamp + 1}=0", $"1:{lamp + 2}=0" }));
+			Assert.That(result.Message, Does.StartWith("Requested to light outputs 4, 5, 6 of device 1 for 0"));
+			Assert.That(host.Leases.Owner("serial:COM10"), Is.Null, "released after the test");
+
+			Assert.That(Light(host, "1:1", 255, 0, 0).Message, Does.Contain("drives no RGB toy"));
 		}
 
 		[Test]
@@ -1101,7 +1172,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(GameOutputs(host).Boards.Single().Outputs[5].Trigger, Is.EqualTo("S9"), "kept across imports");
 
 			// a colour on a toy an import made a single one: the configuration's fires it, and the user's stays to reset
-			Assert.That(SetTrigger(host, "1:3", "L5").Success, Is.True);
+			Assert.That(SetTrigger(host, "1:3", "L5 Red").Success, Is.True);
 			host.Import(368, "vpetest,S1,0,S7", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
 			var flasher = GameOutputs(host).Boards.Single().Outputs[2];
 			Assert.That((flasher.Trigger, flasher.TriggerChanged, flasher.Note), Is.EqualTo(("S7", true, "Yours doesn't fit")));

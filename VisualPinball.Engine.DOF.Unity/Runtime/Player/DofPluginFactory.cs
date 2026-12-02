@@ -28,7 +28,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -718,6 +718,10 @@ namespace VisualPinball.Engine.DOF.Player
 				// what the configuration says is no change
 				if (string.Equals(setting, ini.SettingOf(port, width), StringComparison.Ordinal)) {
 					setting = null;
+				} else if (setting.Length > 0) {
+					// kept as the user wrote it, fitted where it is used (DofGameConfig.Change): a colour that only fitting it to an RGB
+					// toy added doesn't keep it from firing the toy once it takes one output again
+					setting = new string(trigger.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
 				}
 			}
 			var header = port <= entry.Ports.Count ? entry.Ports[port - 1]?.Trim() ?? "" : "";
@@ -853,7 +857,9 @@ namespace VisualPinball.Engine.DOF.Player
 				? new PluginOutputBoard($"{board.Type} {device.Number}", $"Device {device.Number} · {device.FileName}", outputs) { Rearrangeable = true }
 				: new PluginOutputBoard($"Device {device.Number}", device.FileName, outputs) { Rearrangeable = true };
 			if (device.Number <= DofOutputWiring.MaxDevice) {
-				result.Toys = ports.Toys.Where(t => t.Name.Length > 0).Select(t => new PluginOutputToy(ToyId(t.Port), t.Name, t.Rgb)).ToList();
+				// the user's own toys are RGB or not as the user says; the configuration's as it has them
+				result.Toys = ports.Toys.Where(t => t.Name.Length > 0)
+					.Select(t => new PluginOutputToy(ToyId(t.Port), t.Name, t.Rgb) { RgbChangeable = ports.Added(t.Port) }).ToList();
 				result.AcceptsNewToys = true;
 			}
 			return result;
@@ -904,6 +910,9 @@ namespace VisualPinball.Engine.DOF.Player
 
 			/// <summary>How many outputs the board shows.</summary>
 			internal int Outputs => _ports.Count;
+
+			/// <summary>How many ports the configuration's rows have, named or not.</summary>
+			internal int PortCount => _portCount;
 
 			/// <summary>
 			/// What is on a port: the header's name, or the user's past every port the configuration uses (a configuration that
@@ -969,16 +978,18 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 
 			/// <summary>
-			/// The first of <paramref name="count"/> ports in a row for a new toy, three for an RGB one: far past every port a
-			/// configuration uses and every output the board shows (<see cref="DofToyNames.FirstPort"/>), so no game drives them,
-			/// a later configuration won't use them, and they drive no output yet; and that no toy has. 0 for none.
+			/// The first of <paramref name="count"/> ports in a row for a new toy: far past every port a configuration uses and
+			/// every output the board shows (<see cref="DofToyNames.FirstPort"/>), so no game drives them, a later configuration
+			/// won't use them, and they drive no output yet; and that no toy has, nor keeps free to become an RGB toy (the two
+			/// after a toy of one output). 0 for none.
 			/// </summary>
 			internal int FreePorts(DofOutputWiring wiring, int count)
 			{
 				bool Free(int port)
 				{
 					var output = wiring.OutputOf(_device, port);
-					return _names.StartOf(_device, port) == 0 && (output == port || output == DofOutputWiring.Nothing);
+					return _names.StartOf(_device, port) == 0 && _names.NameOf(_device, port - 1) == null && _names.NameOf(_device, port - 2) == null
+						&& (output == port || output == DofOutputWiring.Nothing);
 				}
 				for (var port = System.Math.Max(DofToyNames.FirstPort, System.Math.Max(_portCount, _ports.Count) + 1); port + count - 1 <= DofOutputWiring.MaxOutput; port++) {
 					if (Enumerable.Range(port, count).All(Free)) {
@@ -1159,6 +1170,10 @@ namespace VisualPinball.Engine.DOF.Player
 			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.")
 				: ChangeOutput(output, cancellation, (ports, wiring, names, device, number) => Add(ports, wiring, names, device, number, name, rgb)), cancellation);
 
+		public Task<PluginActionResult> SetToyRgbAsync(string provider, string output, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
+			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.")
+				: ChangeOutput(output, cancellation, (ports, wiring, names, device, number) => Shape(ports, wiring, names, device, number, rgb)), cancellation);
+
 		/// <summary>
 		/// Changes what an output of a device drives, by where it shows, as <paramref name="change"/> works it out from the
 		/// ports, the wiring and the user's toys; and saves the wiring and toys it returns, the toys first, so a toy is never
@@ -1285,7 +1300,8 @@ namespace VisualPinball.Engine.DOF.Player
 			if (split != null) {
 				return (false, $"That would split {Toy(split)}: its red, green and blue move together. Choose Nothing for it first.", null, null);
 			}
-			var port = ports.FreePorts(wiring, count);
+			// three ports for any toy, so one of one output can become an RGB toy where it is
+			var port = ports.FreePorts(wiring, 3);
 			if (port == 0) {
 				return (false, "This board has no port left for a new toy.", null, null);
 			}
@@ -1295,6 +1311,54 @@ namespace VisualPinball.Engine.DOF.Player
 			var message = rgb ? $"Outputs {number} to {number + 2} drive {clean} now, an RGB toy; no configuration drives it yet."
 				: $"Output {number} drives {clean} now; no configuration drives it yet.";
 			return (true, message + Displaced(ports, wiring, next, device, number, moving), next, withName);
+		}
+
+		// The toy the user added on output `number` made an RGB toy on its output and the next two, or a toy of its output alone;
+		// the outputs it no longer takes drive nothing.
+		private static (bool, string, DofOutputWiring, DofToyNames) Shape(DevicePorts ports, DofOutputWiring wiring, DofToyNames names, int device, int number,
+			bool rgb)
+		{
+			var port = wiring.PortOn(device, number);
+			var start = port == DofOutputWiring.Nothing ? 0 : ports.ToyOf(port);
+			if (start == 0) {
+				return (false, $"Output {number} drives no toy.", null, null);
+			}
+			var name = ports.At(start).Name;
+			var isRgb = ports.At(start).Channel == PluginOutputChannel.Red;
+			if (!ports.Added(start)) {
+				return (false, $"The configuration makes {Toy(name)} {(isRgb ? "an RGB toy" : "a toy of one output")}.", null, null);
+			}
+			if (isRgb == rgb) {
+				return (true, $"{Toy(name)} is {(rgb ? "an RGB toy" : "a toy of one output")} already.", null, null);
+			}
+			var first = wiring.OutputOf(device, start);
+			if (!rgb) {
+				// its green and blue drive nothing then
+				var single = wiring.Remove(device, new[] { start + 1, start + 2 });
+				return (true, $"{Toy(name)} is a toy of output {first} alone now; outputs {first + 1} and {first + 2} drive nothing.", single,
+					names.With(device, start, name, false));
+			}
+			if (first < 1 || first + 2 > ports.Outputs) {
+				return (false, $"An RGB toy takes three outputs in a row, and the board ends at output {ports.Outputs}.", null, null);
+			}
+			for (var output = first + 1; output <= first + 2; output++) {
+				var other = wiring.PortOn(device, output);
+				var toy = other == DofOutputWiring.Nothing ? 0 : ports.ToyOf(other);
+				if (toy != 0) {
+					return (false, $"Output {output} drives {Toy(ports.At(toy).Name)}: choose Nothing for it first.", null, null);
+				}
+			}
+			// its green and blue are the two ports after its own, which toys added since keep free (see FreePorts)
+			if (start + 2 > DofOutputWiring.MaxOutput || names.StartOf(device, start + 1) != 0 || names.StartOf(device, start + 2) != 0) {
+				return (false, $"{Toy(name)} can't become an RGB toy where it is: add it again as an RGB toy.", null, null);
+			}
+			// outputs that drove a port no toy is named on, which a game may use, drive the toy then: said, as when it is added
+			var taken = Enumerable.Range(first + 1, 2).Where(o => wiring.PortOn(device, o) is var p && p != DofOutputWiring.Nothing && p <= ports.PortCount).ToList();
+			var next = wiring.Assign(device, new[] { start, start + 1, start + 2 }, first, true);
+			var said = taken.Count == 0 ? ""
+				: taken.Count == 1 ? $" Port {wiring.PortOn(device, taken[0])}, which output {taken[0]} drove, drives nothing now."
+				: $" Ports {wiring.PortOn(device, taken[0])} and {wiring.PortOn(device, taken[1])}, which outputs {taken[0]} and {taken[1]} drove, drive nothing now.";
+			return (true, $"Outputs {first} to {first + 2} drive {Toy(name)} now, an RGB toy.{said}", next, names.With(device, start, name, true));
 		}
 
 		// Where the toys the outputs from `number` on had went: to the outputs the moved ones left, or to none.
@@ -1467,6 +1531,55 @@ namespace VisualPinball.Engine.DOF.Player
 			var (detected, _) = Detection(true);
 			Logger.Info("[DOF] Detected " + (detected.Count == 0 ? "no boards." : string.Join("; ", detected.Select(d => d.ToString()))));
 			return new PluginActionResult(true, detected.Count == 0 ? "No board DOF knows is connected." : detected.Count == 1 ? "Found 1 board." : $"Found {detected.Count} boards.");
+		}
+
+		public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, PluginChoiceRequest request,
+			CancellationToken cancellation)
+		{
+			var leases = LeasesFor(request);
+			return Task.Run(() => {
+				if (provider != "outputs" && provider != GameOutputsProvider) {
+					return new PluginActionResult(false, "Unknown DOF outputs.");
+				}
+				try {
+					var result = LightToy(output, red, green, blue, leases, cancellation);
+					Logger.Info($"[DOF] Test of {output} in #{red:X2}{green:X2}{blue:X2}: {result.Message}");
+					return result;
+				} catch (DofException e) {
+					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
+					return new PluginActionResult(false, e.Message);
+				}
+			}, cancellation);
+		}
+
+		// Lights the RGB toy on a port, by any of its three, in a colour.
+		private PluginActionResult LightToy(string id, byte red, byte green, byte blue, PluginOutputLeases leases, CancellationToken cancellation)
+		{
+			if (!DofPortTest.TryParse(id, out var device, out var port)) {
+				return new PluginActionResult(false, "Unknown output " + id + ".");
+			}
+			if (port < 0) {
+				return new PluginActionResult(false, $"Nothing drives output {-port} now: give it a toy to test it.");
+			}
+			var store = Store;
+			DofOutputWiring wiring;
+			IReadOnlyList<int> toy;
+			using (var lease = store.AcquireForReading()) {
+				var catalog = lease?.Revision != null ? CatalogOf(lease.Revision) : null;
+				var entry = catalog?.Devices.FirstOrDefault(d => d.Number == device);
+				if (entry == null) {
+					return new PluginActionResult(false, "The configuration has no device " + device + ".");
+				}
+				wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
+				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, ReadNames(store.Root) ?? DofToyNames.None);
+				toy = ports.PortsOf(port);
+			}
+			if (toy.Count != 3) {
+				return new PluginActionResult(false, "The output drives no RGB toy, so it has no colour to test.");
+			}
+			var values = new[] { (toy[0], (int)red), (toy[1], (int)green), (toy[2], (int)blue) };
+			var (success, message) = DofPortTest.Light(store, leases, Id, wiring, device, values, PulseDuration, ConfirmTimeout, TestNativeFactory, cancellation);
+			return new PluginActionResult(success, message);
 		}
 
 		private PluginActionResult PulsePort(string id, PluginOutputLeases leases, CancellationToken cancellation)

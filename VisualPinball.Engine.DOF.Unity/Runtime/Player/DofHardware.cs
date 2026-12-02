@@ -204,6 +204,99 @@ namespace VisualPinball.Engine.DOF.Player
 			});
 		}
 
+		/// <summary>
+		/// Lights the ports of a device at levels for a moment, such as an RGB toy's red, green and blue in a colour, as
+		/// <see cref="Pulse"/> turns one port on: with DOF dark and confirmed so first, the gate open only while they are set.
+		/// </summary>
+		/// <param name="values">Each port, from 1, and its level, 0 to 255.</param>
+		internal static (bool Success, string Message) Light(DofConfigStore store, PluginOutputLeases leases, string pluginId, DofOutputWiring wiring, int device,
+			IReadOnlyList<(int Port, int Value)> values, TimeSpan duration, TimeSpan confirmTimeout, Func<string, IDofTestNative> nativeFactory,
+			CancellationToken cancellation)
+		{
+			var outputs = values.Select(v => wiring.OutputOf(device, v.Port)).ToList();
+			var where = outputs.Count == 1 ? $"output {outputs[0]}" : "outputs " + string.Join(", ", outputs);
+			return Run(store, leases, pluginId, wiring, nativeFactory, confirmTimeout, cancellation, (native, dark) => {
+				if (cancellation.IsCancellationRequested) {
+					return (false, Cancelled);
+				}
+				if (!dark.Applied || dark.State.Pending > 0) {
+					return (false, $"{Units(dark.Units, "DOF")} did not confirm within {Seconds(confirmTimeout, "0.#")} s that {Their(dark.Units)} outputs "
+						+ "are off, so nothing was turned on: a controller that is still connecting could run its own test.");
+				}
+				var devices = Devices(native);
+				if (dark.State.Written == 0) {
+					if (devices != null && !devices.Any(d => d.Number == device)) {
+						return (false, NotSettable(devices, dark.HasCabinet, device, values[0].Port, outputs[0]));
+					}
+					return (false, dark.State.Failed > 0
+						? $"No controller can send the test: {Units(dark.Units, "every controller")} failed, so nothing was turned on."
+						: "No controller took part, so nothing was turned on.");
+				}
+				// A toy the cabinet names on the first port, such as an RGB toy of its own, has no levels of its own to set: it lights
+				// as a test of the port lights it, in its own colour.
+				if (devices != null && devices.Any(d => d.Number == device && d.KindOf(values[0].Port) == DofPortKind.Toy)) {
+					var status = native.TestToy(device, values[0].Port, 255, out var toy);
+					if (status != DofStatus.Ok) {
+						return (false, status == DofStatus.NotSupported
+							? $"On device {device}, {What(values[0].Port, outputs[0])} names {ToyName(toy)}, which a test can't light."
+							: $"DOF could not light the toy on output {outputs[0]} of device {device} ({status}).");
+					}
+					var opened = native.SetOutputGate(true);
+					var stopped = cancellation.WaitHandle.WaitOne(duration);
+					native.SetOutputGate(false);
+					native.TestToy(device, values[0].Port, 0, out _);
+					var lit = opened >= 0 ? native.GetGateState(opened).Written : 0;
+					var lost = dark.State.Failed > 0 ? $" {Units(dark.Units, "A controller")} failed and took no part." : string.Empty;
+					if (stopped) {
+						return (false, $"Cancelled: {ToyName(toy)} on output {outputs[0]} of device {device} was to be lit for {Seconds(duration)} s.{lost}");
+					}
+					var asked = $"Requested to light {ToyName(toy)} on output {outputs[0]} of device {device} for {Seconds(duration)} s, in its own colour: "
+						+ "the cabinet names the toy, so a test can't choose its colour";
+					return lit > 0
+						? (true, $"{asked}. {Controllers(lit)} acknowledged the gate opening.{lost}")
+						: (false, $"{asked}, but no controller confirmed writing it.{lost}");
+				}
+				if (devices != null && values.Skip(1).Any(v => devices.Any(d => d.Number == device && d.KindOf(v.Port) == DofPortKind.Toy))) {
+					return (false, $"On device {device}, {where} name a toy, which a test can't light in a colour.");
+				}
+				void Off()
+				{
+					foreach (var (port, _) in values) {
+						native.TestOutput(device, port, 0);
+					}
+				}
+				foreach (var (port, value) in values) {
+					var status = native.TestOutput(device, port, value);
+					if (status != DofStatus.Ok) {
+						Off();
+						var output = wiring.OutputOf(device, port);
+						return (false, status == DofStatus.InvalidArgument
+							? NotSettable(devices, dark.HasCabinet, device, port, output)
+							: $"DOF could not set output {output} of device {device} ({status}).");
+					}
+				}
+				if (cancellation.IsCancellationRequested) {
+					Off();
+					return (false, Cancelled);
+				}
+				var watch = Stopwatch.StartNew();
+				var opening = native.SetOutputGate(true);
+				var cancelled = cancellation.WaitHandle.WaitOne(duration);
+				native.SetOutputGate(false);
+				var open = watch.Elapsed;
+				Off();
+				var wrote = opening >= 0 ? native.GetGateState(opening).Written : 0;
+				var failed = dark.State.Failed > 0 ? $" {Units(dark.Units, "A controller")} failed and took no part." : string.Empty;
+				if (cancelled) {
+					return (false, $"Cancelled after {Seconds(open)} s: {where} of device {device} were to be lit for {Seconds(duration)} s.{failed}");
+				}
+				var requested = $"Requested to light {where} of device {device} for {Seconds(duration)} s";
+				return wrote > 0
+					? (true, $"{requested}: {Controllers(wrote)} acknowledged the gate opening. Delivery to the toy is unconfirmed.{failed}")
+					: (false, $"{requested}, but no controller confirmed writing it.{failed}");
+			});
+		}
+
 		private const string Cancelled = "Cancelled; nothing was turned on.";
 
 		// The messages are English: seconds with a decimal point, whatever the culture.
