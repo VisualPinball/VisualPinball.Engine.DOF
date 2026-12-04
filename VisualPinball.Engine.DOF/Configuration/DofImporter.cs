@@ -1046,7 +1046,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				return null;
 			}
 			return $"Importing a folder replaces the whole configuration: {string.Join(", ", dropped)} of the previous one ({origin}) "
-				+ "are no longer used. \"Undo last import\" brings them back.";
+				+ "are no longer used.";
 		}
 
 		/// <summary>The files of an existing revision as a configuration set, for merging.</summary>

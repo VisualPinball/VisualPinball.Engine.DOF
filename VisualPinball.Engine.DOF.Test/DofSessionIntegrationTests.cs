@@ -140,7 +140,7 @@ namespace VisualPinball.Engine.DOF.Test
 		{
 			// The player loads no table configs: one without AddLedControlConfig would replace the ini rows. A session
 			// passes no table file, so none is looked up, also in a revision whose global config still names a table
-			// config pattern, as earlier imports wrote it, and after a rollback to one.
+			// config pattern, as earlier imports wrote it.
 			const int universe = 304;
 			var source = Path.Combine(_dir, "source");
 			Directory.CreateDirectory(source);
@@ -148,10 +148,8 @@ namespace VisualPinball.Engine.DOF.Test
 				File.WriteAllText(Path.Combine(source, name + ".xml"),
 					$"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Table><TableName>{name}</TableName><AddLedControlConfig>false</AddLedControlConfig></Table>\r\n");
 			}
-			string earlier;
 			using (var lease = Import(universe, "vpetest,S1")) {
 				var revision = lease.Revision;
-				earlier = revision.Id;
 				Assert.That(revision.TableConfigs, Is.EqualTo(new[] { "bound", "vpetest_l1" }));
 				var global = System.Xml.Linq.XDocument.Load(revision.GlobalConfigFile);
 				var patterns = global.Root.Element("TableConfigFilePatterns");
@@ -161,15 +159,6 @@ namespace VisualPinball.Engine.DOF.Test
 				patterns.Add(new System.Xml.Linq.XElement("FilePattern", Path.Combine(revision.TablesDir, "{TableName}.xml")));
 				global.Save(revision.GlobalConfigFile);
 				DrivesTheIniRow(revision, universe, "a revision with a pattern");
-			}
-
-			using (Import(universe, "vpetest,S2")) {
-			}
-			var store = new DofConfigStore(Path.Combine(_dir, "store"));
-			Assert.That(store.Rollback(), Is.True);
-			using (var lease = store.Acquire()) {
-				Assert.That(lease.Revision.Id, Is.EqualTo(earlier));
-				DrivesTheIniRow(lease.Revision, universe, "the revision a rollback restored");
 			}
 		}
 

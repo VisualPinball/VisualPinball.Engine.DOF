@@ -18,13 +18,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 	/// Layout:
 	/// <code>
 	/// &lt;root&gt;/revisions/&lt;id&gt;/   one revision each (see <see cref="DofRevision"/>)
-	/// &lt;root&gt;/revisions.txt      "active=&lt;id&gt;" and "previous=&lt;id&gt;" (the revision active before, for <see cref="Rollback"/>)
+	/// &lt;root&gt;/revisions.txt      "active=&lt;id&gt;"
 	/// &lt;root&gt;/staging/           imports in progress
 	/// </code>
 	/// Switching revisions replaces the one pointer file in one step, so a failure or a crash leaves either the old or
-	/// the new pair of revisions in place. A game holds a lease on the revision it started with (<see cref="Acquire"/>):
-	/// imports and rollbacks apply to the next game, and a leased revision is never deleted, nor is one an import is
-	/// still writing or checking.
+	/// the new revision in place. An import replaces the active revision, which is deleted then; there is no going back.
+	/// A game holds a lease on the revision it started with (<see cref="Acquire"/>): imports and clearing apply to the
+	/// next game, and a leased revision is never deleted, nor is one an import is still writing or checking.
 	/// </remarks>
 	public sealed class DofConfigStore
 	{
@@ -57,17 +57,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		{
 			get {
 				lock (_lock) {
-					return Revision(ReadPointers().active);
-				}
-			}
-		}
-
-		/// <summary>The revision <see cref="Rollback"/> returns to, or null.</summary>
-		public DofRevision Previous
-		{
-			get {
-				lock (_lock) {
-					return Revision(ReadPointers().previous);
+					return Revision(ReadPointers());
 				}
 			}
 		}
@@ -89,7 +79,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		private DofRevisionLease Acquire(bool prune)
 		{
 			lock (_lock) {
-				var revision = Revision(ReadPointers().active);
+				var revision = Revision(ReadPointers());
 				if (revision == null) {
 					return null;
 				}
@@ -115,18 +105,26 @@ namespace VisualPinball.Engine.DOF.Configuration
 			}
 		}
 
-		/// <summary>Makes the previous revision active again. The current one becomes the previous one.</summary>
-		/// <returns>False if there is no previous revision.</returns>
-		public bool Rollback()
+		/// <summary>
+		/// Removes the configuration: nothing is active then, and the revision is deleted once no game holds it. DOF drives
+		/// nothing from the next game until something is imported.
+		/// </summary>
+		/// <param name="expectedActive">
+		/// The revision that must be the active one, or null for any: false and nothing changes when another one is, such as
+		/// one an import activated meanwhile.
+		/// </param>
+		/// <returns>False when nothing was active, or not the revision expected.</returns>
+		public bool Clear(string expectedActive = null)
 		{
 			lock (_lock) {
-				var (active, previous) = ReadPointers();
-				if (previous == null || Revision(previous) == null) {
+				var active = ReadPointers();
+				if (active == null || (expectedActive != null && active != expectedActive)) {
 					return false;
 				}
-				WritePointers(previous, active);
-				return true;
+				WritePointers(null);
 			}
+			Prune();
+			return true;
 		}
 
 		/// <summary>
@@ -152,8 +150,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 
 		/// <summary>
-		/// Makes a revision active; the active one becomes the previous one, older ones are deleted unless leased. Both
-		/// change in one step: if it throws, nothing changed.
+		/// Makes a revision active; the one active before is deleted unless leased. The pointer changes in one step: if it
+		/// throws, nothing changed.
 		/// </summary>
 		/// <param name="revision">The revision to make active.</param>
 		/// <param name="expectedActive">
@@ -163,12 +161,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 		internal bool Activate(DofRevision revision, string expectedActive = null, System.Threading.CancellationToken cancellation = default)
 		{
 			lock (_lock) {
-				var (active, previous) = ReadPointers();
+				var active = ReadPointers();
 				// under the lock: what is stopped now never becomes active
 				if (cancellation.IsCancellationRequested || (expectedActive != null && (active ?? "") != expectedActive)) {
 					return false;
 				}
-				WritePointers(revision.Id, active != null && active != revision.Id ? active : previous);
+				WritePointers(revision.Id);
 				_pending.Remove(revision.Id);
 			}
 			Prune();
@@ -179,8 +177,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		internal void Discard(DofRevision revision)
 		{
 			lock (_lock) {
-				var (active, previous) = ReadPointers();
-				if (revision.Id == active || revision.Id == previous) {
+				if (revision.Id == ReadPointers()) {
 					// It was published after all: deleting it would leave the pointer on a missing folder.
 					_pending.Remove(revision.Id);
 					return;
@@ -197,7 +194,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return path;
 		}
 
-		/// <summary>Deletes revisions that are neither active, previous nor leased, and staging folders left by a crash.</summary>
+		/// <summary>Deletes revisions that are neither active nor leased, nor still being imported.</summary>
 		public void Prune()
 		{
 			lock (_pruneLock) {
@@ -208,17 +205,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 					}
 					var keep = new HashSet<string>(_leases.Keys, StringComparer.Ordinal);
 					keep.UnionWith(_pending);
-					var (active, previous) = ReadPointers();
+					var active = ReadPointers();
 					if (active != null) {
 						keep.Add(active);
-					}
-					if (previous != null) {
-						keep.Add(previous);
 					}
 					remove = Directory.GetDirectories(RevisionsDir).Where(d => !keep.Contains(Path.GetFileName(d))).ToList();
 				}
 				// Outside the store's lock, so leases and imports do not wait for the deletion. A revision created
-				// meanwhile has a name no listed folder had, and a listed one never becomes active or previous again.
+				// meanwhile has a name no listed folder had, and a listed one never becomes active again.
 				foreach (var dir in remove) {
 					TryDelete(dir);
 				}
@@ -244,25 +238,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return Directory.Exists(Path.Combine(path, DofRevision.ConfigFolder)) ? new DofRevision(id, path) : null;
 		}
 
-		private (string active, string previous) ReadPointers()
+		/// <summary>The active revision's id, or null. A "previous" line of an older Player is ignored, and its revision pruned.</summary>
+		private string ReadPointers()
 		{
 			var path = Path.Combine(Root, PointerFile);
 			if (!File.Exists(path)) {
-				return (null, null);
+				return null;
 			}
-			string active = null, previous = null;
+			string active = null;
 			foreach (var line in File.ReadAllLines(path)) {
 				var separator = line.IndexOf('=');
-				if (separator <= 0) {
-					continue;
-				}
-				var id = Id(line.Substring(separator + 1));
-				switch (line.Substring(0, separator).Trim()) {
-					case "active": active = id; break;
-					case "previous": previous = id; break;
+				if (separator > 0 && line.Substring(0, separator).Trim() == "active") {
+					active = Id(line.Substring(separator + 1));
 				}
 			}
-			return (active, previous);
+			return active;
 
 			// An id is a folder name the store created; anything else is not followed.
 			string Id(string value)
@@ -273,12 +263,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 
 		/// <summary>Replaces the pointer file in one step.</summary>
-		private void WritePointers(string active, string previous)
+		private void WritePointers(string active)
 		{
 			Directory.CreateDirectory(Root);
 			var path = Path.Combine(Root, PointerFile);
 			var temp = path + ".tmp";
-			File.WriteAllText(temp, $"active={active}\nprevious={previous}\n");
+			File.WriteAllText(temp, $"active={active}\n");
 			if (File.Exists(path)) {
 				File.Replace(temp, path, null);
 			} else {

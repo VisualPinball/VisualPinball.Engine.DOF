@@ -60,10 +60,16 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// another transport (a PinOne on <c>HID</c>).
 		/// </summary>
 		public bool UsesSerialPort { get; }
+		/// <summary>
+		/// The number libdof tells the boards of its type apart by (the <c>Number</c> element, or the <c>Id</c> attribute of a Pac
+		/// board), as the file gives it; 0 when it doesn't.
+		/// </summary>
+		public int Number { get; }
 
-		internal DofCatalogController(string type, string name, string serialPort, bool usesSerialPort = false)
+		internal DofCatalogController(string type, string name, string serialPort, bool usesSerialPort = false, int number = 0)
 		{
 			Type = type;
+			Number = number;
 			Named = name != null;
 			Name = name ?? type;
 			SerialPort = serialPort;
@@ -192,7 +198,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 							var type = DofXml.LiteralName(controller);
 							var portElement = DofXml.SerialPortElement(type);
 							var serial = portElement != null && !(type == "PinOne" && DofXml.Value(controller, portElement) == "HID");
-							cabinetControllers.Add(new DofCatalogController(type, DofXml.ControllerName(controller), DofXml.SerialPortOf(controller), serial));
+							// as libdof reads it: a Pac board's Id attribute, the others' Number element
+							var numberText = type.StartsWith("Pac", StringComparison.Ordinal) ? controller.Attribute("Id")?.Value : DofXml.Value(controller, "Number");
+							int.TryParse(numberText?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var number);
+							cabinetControllers.Add(new DofCatalogController(type, DofXml.ControllerName(controller), DofXml.SerialPortOf(controller), serial, number));
 						}
 						foreach (var (device, output) in LedWizEquivalentOutputs(xml)) {
 							cabinetOutputs[device] = Math.Max(output, cabinetOutputs.TryGetValue(device, out var known) ? known : 0);

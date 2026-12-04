@@ -250,26 +250,23 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(overridden.Revision, Is.Not.EqualTo(revision.Id));
 			Assert.That(DofCatalog.Load(_store.Active).SerialPorts, Is.EqualTo(new[] { "/dev/ttyACM0", "/dev/ttyACM1" }));
 			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "cabinet.xml")).Root.Descendants("PinControl").Single().Element("ComPort").Value, Is.EqualTo("/dev/ttyACM0"));
-			Assert.That(_store.Previous.Id, Is.EqualTo(revision.Id));
 			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["ArtNet 1"] = "/dev/ttyACM1" }), "has no serial port");
 			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["Nope"] = "/dev/ttyACM1" }), "no controller named");
 		}
 
 		[Test]
-		public void SerialPortsGoIntoTheImportSoUndoRestoresTheConfigurationBeforeIt()
+		public void SerialPortsGoIntoTheImportItself()
 		{
 			Accepted(_importer.Import(Zip("before.zip", ("directoutputconfig.ini", MainIni))));
-			var before = _store.Active.Id;
+			var before = _store.Active;
 
 			var report = Accepted(_importer.Import(Folder("ported",
 				("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("cabinet.xml", Cabinet), ("directoutputconfig.ini", MainIni)),
 				DofImportMode.Replace, new Dictionary<string, string> { ["PinControl 1"] = "/dev/ttyACM0", ["Nope"] = "/dev/ttyACM1" }));
 			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "cabinet.xml")).Root.Descendants("PinControl").Single().Element("ComPort").Value, Is.EqualTo("/dev/ttyACM0"));
 			Assert.That(Has(report, DofReportSeverity.Warning, "no controller named \"Nope\""), Is.True, report.ToString());
-			Assert.That(_store.Previous.Id, Is.EqualTo(before), "one revision for the import and its ports");
-
-			Assert.That(_store.Rollback(), Is.True);
-			Assert.That(_store.Active.Id, Is.EqualTo(before));
+			Assert.That(Directory.GetDirectories(_store.RevisionsDir), Is.EquivalentTo(new[] { Path.Combine(_store.RevisionsDir, _store.Active.Id) }), "one revision for the import and its ports");
+			Assert.That(Directory.Exists(before.BasePath), Is.False, "the configuration it replaced is gone");
 		}
 
 		[Test]
@@ -330,7 +327,7 @@ namespace VisualPinball.Engine.DOF.Test
 				+ "<LedWiz Name=\"ignored\"><Name>LW</Name><Number>1</Number></LedWiz>"
 				+ "<TeensyStripController Name=\"Strip\"><Name>Other</Name><ComPortName>COM5</ComPortName></TeensyStripController>"
 				+ "<PinControl Name=\"\"><Name>ignored</Name><Number>1</Number><ComPort>COM3</ComPort></PinControl>"
-				+ "<PacUIO><Name>ignored</Name></PacUIO>"
+				+ "<PacUIO Id=\"1\"><Name>ignored</Name></PacUIO>"
 				+ "</OutputControllers></Cabinet>\r\n";
 			Accepted(_importer.Import(Folder("named",
 				("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("cabinet.xml", cabinet), ("directoutputconfig.ini", MainIni))));
@@ -342,6 +339,7 @@ namespace VisualPinball.Engine.DOF.Test
 				("PinControl", "PinControl", false),
 				("PacUIO", "PacUIO", false),
 			}));
+			Assert.That(catalog.Controllers.Select(c => c.Number), Is.EqualTo(new[] { 0, 1, 0, 1, 1 }), "a LedWiz's Number element, a Pac board's Id attribute");
 
 			// A port for a controller named by its attribute reaches it.
 			Accepted(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["Strip"] = "/dev/ttyACM1", ["PinControl"] = "/dev/ttyACM0" }));
@@ -692,22 +690,55 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
-		public void RollbackAndLeasesKeepRevisionsAlive()
+		public void AnImportReplacesTheConfigurationAndLeasesKeepItAlive()
 		{
 			Accepted(_importer.Import(Zip("1.zip", ("directoutputconfig.ini", MainIni))));
 			var first = _store.Active;
 			using (var lease = _store.Acquire()) {
 				Assert.That(lease.Revision.Id, Is.EqualTo(first.Id));
 				Accepted(_importer.Import(Zip("2.zip", ("directoutputconfig.ini", SecondIni))));
+				var second = _store.Active;
+				Assert.That(Directory.Exists(second.BasePath), Is.True);
 				Accepted(_importer.Import(Zip("3.zip", ("directoutputconfig.ini", MainIni))));
 				Assert.That(Directory.Exists(first.BasePath), Is.True, "a leased revision is kept");
+				Assert.That(Directory.Exists(second.BasePath), Is.False, "replaced, not leased: pruned at once");
 			}
-			Assert.That(Directory.Exists(first.BasePath), Is.False, "released, neither active nor previous: pruned");
+			Assert.That(Directory.Exists(first.BasePath), Is.False, "released and not active: pruned");
+			Assert.That(Directory.GetDirectories(_store.RevisionsDir).Select(Path.GetFileName), Is.EqualTo(new[] { _store.Active.Id }));
+		}
 
-			var third = _store.Active.Id;
-			var second = _store.Previous.Id;
-			Assert.That(_store.Rollback(), Is.True);
-			Assert.That((_store.Active.Id, _store.Previous.Id), Is.EqualTo((second, third)));
+		[Test]
+		public void ClearingRemovesTheConfiguration()
+		{
+			Assert.That(_store.Clear(), Is.False, "nothing to clear");
+			Accepted(_importer.Import(Zip("1.zip", ("directoutputconfig.ini", MainIni))));
+			var first = _store.Active;
+			Assert.That(_store.Clear("not-it"), Is.False, "another configuration than the one expected");
+			Assert.That(_store.Active.Id, Is.EqualTo(first.Id));
+			using (_store.Acquire()) {
+				Assert.That(_store.Clear(first.Id), Is.True);
+				Assert.That(_store.Active, Is.Null);
+				Assert.That(Directory.Exists(first.BasePath), Is.True, "the game that holds it keeps it");
+			}
+			Assert.That(Directory.Exists(first.BasePath), Is.False, "released: pruned");
+			// an import after it starts from nothing
+			Accepted(_importer.Import(Zip("2.zip", ("directoutputconfig.ini", SecondIni))));
+			Assert.That(_store.Active, Is.Not.Null);
+		}
+
+		[Test]
+		public void APreviousRevisionOfAnOlderPlayerIsPruned()
+		{
+			Accepted(_importer.Import(Zip("1.zip", ("directoutputconfig.ini", MainIni))));
+			var first = _store.Active;
+			// what the pointer file of an older Player kept: the configuration before, for its undo
+			var old = Path.Combine(_store.RevisionsDir, "20200101-000000-0000abcd");
+			Directory.CreateDirectory(Path.Combine(old, DofRevision.ConfigFolder));
+			File.WriteAllText(Path.Combine(_store.Root, "revisions.txt"), $"active={first.Id}\nprevious=20200101-000000-0000abcd\n");
+			Assert.That(_store.Active.Id, Is.EqualTo(first.Id));
+			_store.Prune();
+			Assert.That(Directory.Exists(old), Is.False);
+			Assert.That(Directory.Exists(first.BasePath), Is.True);
 		}
 
 		[Test]

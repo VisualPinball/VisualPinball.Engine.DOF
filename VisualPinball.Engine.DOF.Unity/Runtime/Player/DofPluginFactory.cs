@@ -29,7 +29,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -196,26 +196,35 @@ namespace VisualPinball.Engine.DOF.Player
 
 		#region Schema
 
+		// a property: the schema is built by a static field before the static fields after it
+		private static PluginWizard ImportWizard => new PluginWizard("Import a DOF configuration", "Where does your configuration come from?",
+			new PluginWizardChoice("By zip file", "Import the directoutputconfig.zip you downloaded from the DOF Config Tool at VPUniverse. It replaces the ini files and the other files it has; the rest stays, such as your cabinet file.",
+				"ImportZip", "import-zip"),
+			new PluginWizardChoice("By existing folder", "Import the configuration of a DOF installation on this computer. It replaces the whole configuration; the folder is copied, never changed.",
+				"ImportFolder", "import-folder"),
+			new PluginWizardChoice("By API key", "Download your configuration from the DOF Config Tool at VPUniverse directly, with your cabinet's API key. VPE contacts the Config Tool only for this.",
+				"ConfigToolKey", "import-config-tool", "Download and import"));
+
 		private static PluginSettingsSchema BuildSchema() => new PluginSettingsSchema(1,
-			new PluginSettingsGroup("Configuration", "Imports apply from the next game. VPE contacts the DOF Config Tool only when you download your configuration with your API key.",
-				new PluginField("ActiveConfig", "Active configuration", SettingKind.Info) { Provider = "configuration" },
+			new PluginSettingsGroup("Configuration", "What DOF drives your toys with: the files of the DOF Config Tool and your cabinet file. A new configuration applies from the next game.",
+				new PluginField("ActiveConfig", "Imported configuration", SettingKind.Info) { Provider = "configuration" },
+				new PluginField("Import", "Import", SettingKind.Action) { AttachTo = "ActiveConfig", Wizard = ImportWizard },
 				new PluginField("ShowImport", "Show details", SettingKind.Action) { Provider = "show-import", AttachTo = "ActiveConfig" },
-				new PluginField("Rollback", "Undo last import", SettingKind.Action) { Provider = "rollback", AttachTo = "ActiveConfig" }),
-			new PluginSettingsGroup("Import from the Config Tool", "Download your configuration from the DOF Config Tool with your cabinet's API key, or import the directoutputconfig.zip you downloaded with your browser. Importing replaces the ini files and the other files it contains, and keeps the rest, such as your cabinet file.",
-				new PluginField("ConfigToolKey", "API key", SettingKind.Text) { Default = "", Secret = true,
-					Description = "Your cabinet's API key, from the Cabinets page of the DOF Config Tool. It is kept in your settings on this computer and sent to the Config Tool when you download." },
-				new PluginField("ConfigToolDownload", "Download and import", SettingKind.Action) { Provider = "import-config-tool", AttachTo = "ConfigToolKey" },
-				new PluginField("ImportZip", "Zip or file", SettingKind.File) { Default = "", FullWidth = true,
+				new PluginField("ClearConfig", "Clear configuration", SettingKind.Action) { Provider = "clear-config", AttachTo = "ActiveConfig" },
+				// what the import wizard asks for; the page doesn't show them
+				// a single file, such as Cabinet.xml, imports too: all files come second
+				new PluginField("ImportZip", "Zip file", SettingKind.File) { Default = "",
+					FileFilters = new[] { new PluginFileFilter("Zip files", "zip"), new PluginFileFilter("All files", "*") },
 					Description = "A directoutputconfig.zip, or a single file such as Cabinet.xml." },
-				new PluginField("ImportZipAction", "Import", SettingKind.Action) { Provider = "import-zip", AttachTo = "ImportZip" }),
-			new PluginSettingsGroup("Import an existing installation", "A complete DOF configuration, such as the Config folder of DirectOutput. Importing it replaces the whole configuration; the folder is copied, never changed.",
-				new PluginField("ImportFolder", "Configuration folder", SettingKind.Folder) { Default = "", FullWidth = true },
-				new PluginField("ImportFolderAction", "Import", SettingKind.Action) { Provider = "import-folder", AttachTo = "ImportFolder" }),
-			new PluginSettingsGroup("Hardware", "The connected boards DOF knows, found without opening them, and what the configuration wires to their outputs. Testing an output turns it on for a moment, outside a game; All off turns every output off, such as one a game that crashed left on. Where your cabling differs from the configuration, choose what an output drives or rearrange the outputs: games and tests use it at once, with every configuration you import.",
+				new PluginField("ImportFolder", "Configuration folder", SettingKind.Folder) { Default = "",
+					Description = "The folder with the directoutputconfig ini files, such as C:\\DirectOutput\\Config." },
+				new PluginField("ConfigToolKey", "API key", SettingKind.Text) { Default = "", Secret = true,
+					Description = "Your cabinet's API key, from the Cabinets page of the DOF Config Tool. It is kept in your settings on this computer and sent to the Config Tool when you download." }),
+			new PluginSettingsGroup("Hardware", "The connected boards DOF knows, found without opening them, and what the configuration wires to their outputs. Testing an output turns it on for a moment, outside a game; All off turns every output off, such as one a game that crashed left on. Where your cabling differs from the configuration, choose what an output drives: the toy it had moves to where the chosen one was. Games and tests use it at once, with every configuration you import.",
 				new PluginField("Devices", "Connected boards", SettingKind.Info) { Provider = "devices" },
 				new PluginField("Detect", "Detect again", SettingKind.Action) { Provider = "detect", AttachTo = "Devices" },
 				new PluginField("AllOff", "All off", SettingKind.Action) { Provider = "all-off", AttachTo = "Devices" },
-				new PluginField("ResetWiring", "Undo rearranging", SettingKind.Action) { Provider = "reset-wiring", AttachTo = "Devices" },
+				new PluginField("ResetWiring", "Reset wiring", SettingKind.Action) { Provider = "reset-wiring", AttachTo = "Devices" },
 				new PluginField("Outputs", "Outputs", SettingKind.Outputs) { Provider = "outputs", FullWidth = true }),
 			new PluginSettingsGroup("Serial ports", "Changes the port of a controller in your cabinet file, for when the board got another port on this computer.",
 				new PluginField("SerialControllers", "Serial controllers", SettingKind.Info) { Provider = "serial-ports" },
@@ -398,9 +407,8 @@ namespace VisualPinball.Engine.DOF.Player
 			using var lease = Store.AcquireForReading();
 			var revision = lease?.Revision;
 			if (revision == null) {
-				return new PluginInfo("No configuration imported", PluginInfoTone.Problem, new[] {
-					Line("Next", "Import the zip you downloaded from the DOF Config Tool, or an existing DirectOutput folder, below."),
-				}, new[] { "ShowImport", "Rollback" });
+				// Import alone: there is nothing to show or clear
+				return new PluginInfo("No configuration imported yet.", PluginInfoTone.Neutral) { HiddenFields = new[] { "ShowImport", "ClearConfig" } };
 			}
 			var catalog = CatalogOf(revision);
 			var warnings = revision.CountWarnings();
@@ -415,15 +423,9 @@ namespace VisualPinball.Engine.DOF.Player
 			if (catalog.TableConfigs.Count > 0) {
 				lines.Add(Line("Table configs", $"{catalog.TableConfigs.Count}, kept but not loaded"));
 			}
-			var previous = Store.Previous;
-			if (previous != null) {
-				lines.Add(Line("Undo", "Goes back to the configuration of " + When(previous)));
-			}
-			// without an earlier configuration, Undo has nothing to go back to
-			var unavailable = previous == null ? new[] { "Rollback" } : Array.Empty<string>();
 			return warnings == 0
-				? new PluginInfo("Active, without warnings", PluginInfoTone.Good, lines, unavailable)
-				: new PluginInfo(warnings == 1 ? "Active, with 1 warning. Show details lists it." : $"Active, with {warnings} warnings. Show details lists them.", PluginInfoTone.Warning, lines, unavailable);
+				? new PluginInfo("Imported, without warnings", PluginInfoTone.Good, lines)
+				: new PluginInfo(warnings == 1 ? "Imported, with 1 warning. Show details lists it." : $"Imported, with {warnings} warnings. Show details lists them.", PluginInfoTone.Warning, lines);
 		}
 
 		private PluginInfo DescribeDevices()
@@ -433,26 +435,176 @@ namespace VisualPinball.Engine.DOF.Player
 			if (Store.Active == null) {
 				unavailable.Add("AllOff");
 			}
-			if (Wiring.IsEmpty) {
-				unavailable.Add("ResetWiring");
-			}
+			// nothing to reset while no output is moved
+			var hidden = Wiring.IsEmpty ? new[] { "ResetWiring" } : Array.Empty<string>();
 			IReadOnlyList<DofDetectedDevice> devices;
 			DateTime when;
 			try {
 				(devices, when) = Detection(false);
 			} catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is DofException) {
-				return new PluginInfo("The native DOF library could not be loaded: " + e.Message, PluginInfoTone.Problem, null, unavailable);
+				return new PluginInfo("The native DOF library could not be loaded: " + e.Message, PluginInfoTone.Problem, null, unavailable) { HiddenFields = hidden };
 			}
-			var lines = new List<KeyValuePair<string, string>>();
-			foreach (var device in devices) {
-				var what = (device.Device > 0 ? $"Device {device.Device}" : $"Devices {device.DeviceRange}") + ": " + device.Info;
-				lines.Add(Line(device.Type, device.Notes.Count == 0 ? what : what + ". " + string.Join(" ", device.Notes)));
-			}
-			lines.Add(Line("Checked", when.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)));
+			var lines = new List<KeyValuePair<string, string>> {
+				Line("Checked", when.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture))
+			};
+			var use = BoardsInUse();
+			var cards = devices.Select(device => Card(device, use)).ToList();
 			return devices.Count == 0
-				? new PluginInfo("No board DOF knows is connected", PluginInfoTone.Neutral, lines, unavailable)
-				: new PluginInfo(devices.Count == 1 ? "1 board connected" : $"{devices.Count} boards connected", PluginInfoTone.Good, lines, unavailable);
+				? new PluginInfo("No board DOF knows is connected", PluginInfoTone.Neutral, lines, unavailable) { HiddenFields = hidden }
+				: new PluginInfo(devices.Count == 1 ? "1 board connected" : $"{devices.Count} boards connected", PluginInfoTone.Good, lines, unavailable) { Cards = cards, HiddenFields = hidden };
 		}
+
+		/// <summary>What a game makes of the connected boards with the active configuration; null without one.</summary>
+		private BoardUse BoardsInUse()
+		{
+			// leased while it is read: an import may activate another one meanwhile, and a prune would delete this one
+			using var lease = Store.AcquireForReading();
+			var revision = lease?.Revision;
+			if (revision == null) {
+				return null;
+			}
+			var catalog = CatalogOf(revision);
+			return new BoardUse(catalog.HasCabinet, !catalog.HasCabinet || DofGameSetup.AutoConfigEnabled(revision),
+				catalog.Controllers.Select(c => (c.Type, c.Number)), catalog.Devices.Select(d => d.Number));
+		}
+
+		/// <summary>
+		/// What libdof does with the boards it finds when a game starts: without a cabinet file, or with one that leaves its
+		/// automatic setup on, it sets up every board the cabinet file doesn't name itself, as the ini device of its number.
+		/// </summary>
+		internal sealed class BoardUse
+		{
+			public readonly bool HasCabinet;
+			public readonly bool AutoConfig;
+			/// <summary>The controllers the cabinet file names: their type, such as <c>LedWiz</c>, and number (0 for none).</summary>
+			public readonly HashSet<(string Type, int Number)> CabinetBoards;
+			/// <summary>The N of the configuration's directoutputconfigN.ini files.</summary>
+			public readonly HashSet<int> IniDevices;
+
+			public BoardUse(bool hasCabinet, bool autoConfig, IEnumerable<(string Type, int Number)> cabinetBoards, IEnumerable<int> iniDevices)
+			{
+				HasCabinet = hasCabinet;
+				AutoConfig = autoConfig;
+				CabinetBoards = new HashSet<(string, int)>(cabinetBoards);
+				IniDevices = new HashSet<int>(iniDevices);
+			}
+
+			/// <summary>
+			/// Whether the cabinet file names the board: by its number where libdof tells the boards of its type apart by one the
+			/// ini device gives away, by its type alone otherwise. Null where only the board knows its number, such as a Pinscape's
+			/// unit, and the cabinet file names one of its type.
+			/// </summary>
+			public bool? Names(string type, int device)
+			{
+				if (!CabinetBoards.Any(board => board.Type == type)) {
+					return false;
+				}
+				// the numbers libdof's automatic setup gives the boards, the other way round
+				var number = device <= 0 ? -1 : type switch {
+					"LedWiz" => device,
+					"PacLed64" => device - 19,
+					"PacUIO" => device - 27,
+					_ => 0,
+				};
+				return number < 0 ? (bool?)null : number == 0 || CabinetBoards.Contains((type, number));
+			}
+		}
+
+		/// <summary>
+		/// Whether a game sets the board up and what drives it, as its card says: set up by the cabinet file that names its type,
+		/// or by DOF itself, and driven by the ini file of its number.
+		/// </summary>
+		internal static (string Text, PluginInfoTone Tone) Status(string type, int device, BoardUse use)
+		{
+			if (use == null) {
+				return ("Not in use: no configuration is imported", PluginInfoTone.Neutral);
+			}
+			var named = use.HasCabinet ? use.Names(type, device) : false;
+			if (named == true) {
+				return ("Set up by your cabinet file", PluginInfoTone.Good);
+			}
+			if (named == null && !use.AutoConfig) {
+				return ("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral);
+			}
+			if (!use.AutoConfig) {
+				return ("Not set up: your cabinet file doesn't name it and turns DOF's own setup off", PluginInfoTone.Warning);
+			}
+			var (from, to) = IniRange(type, device);
+			var files = use.IniDevices.Where(n => n >= from && n <= to).OrderBy(n => n).Select(n => $"directoutputconfig{n}.ini").ToList();
+			if (files.Count == 0) {
+				return (device > 0
+					? $"Set up by DOF, but nothing drives it: the configuration has no directoutputconfig{device}.ini"
+					: $"Set up by DOF, but nothing drives it: the configuration has no ini file for devices {from}–{to}", PluginInfoTone.Warning);
+			}
+			if (device > 0) {
+				return ($"Set up by DOF, and games drive it with {files[0]}", PluginInfoTone.Good);
+			}
+			// only the board knows its unit number, which picks the file
+			return (files.Count == 1
+				? $"Set up by DOF, and games drive it with {files[0]} if that is its unit"
+				: $"Set up by DOF, and games drive it with the one of {string.Join(", ", files)} of its unit", PluginInfoTone.Good);
+		}
+
+		// The ini devices a board can be: its own number, or the ones of its type where only the board knows its unit number.
+		private static (int From, int To) IniRange(string type, int device)
+		{
+			if (device > 0) {
+				return (device, device);
+			}
+			switch (type) {
+				case "Pinscape": return (51, 66);
+				case "PinscapePico": return (120, 135);
+				case "DudesCab": return (90, 94);
+				case "PinOne": return (11, 18);
+				default: return (0, -1);
+			}
+		}
+
+		/// <summary>
+		/// A detected board as the Player shows it: its name, the ini device it gets, whether a game sets it up and drives it, and
+		/// how it is connected.
+		/// </summary>
+		private static PluginInfoCard Card(DofDetectedDevice device, BoardUse use)
+		{
+			var info = device.Info;
+			var title = BoardName(device.Type);
+			// the name the board gives itself, where it says more than the type: "Virtual Pinscape KL25Z", not "PacLED64"
+			var product = Letters(info.Product);
+			var subtitle = product.Length > 0 && !product.StartsWith(Letters(device.Type), StringComparison.Ordinal) && !product.StartsWith(Letters(title), StringComparison.Ordinal)
+				? info.Product.Trim() : null;
+			var badge = device.Device > 0 ? $"Device {device.Device}" : $"Devices {device.DeviceRange.Replace('-', '–')}";
+			var lines = new List<KeyValuePair<string, string>>();
+			switch (info.Kind) {
+				case DofDeviceKind.Serial:
+					lines.Add(Line("Port", info.Description.Length > 0 ? $"{info.Path} · {info.Description}" : info.Path));
+					break;
+				case DofDeviceKind.Usb:
+					lines.Add(Line("USB", $"{info.VendorId:X4}:{info.ProductId:X4} · bus {info.Bus}, port {info.PortPath}"));
+					break;
+				default:
+					lines.Add(Line("USB", $"{info.VendorId:X4}:{info.ProductId:X4} · HID, interface {info.Interface}"));
+					break;
+			}
+			if (!string.IsNullOrWhiteSpace(info.SerialNumber)) {
+				lines.Add(Line("Serial number", info.SerialNumber.Trim()));
+			}
+			var (status, tone) = Status(device.Type, device.Device, use);
+			return new PluginInfoCard(title, subtitle, badge, lines, device.Notes.Count > 0 ? string.Join(" ", device.Notes) : null) { Status = status, StatusTone = tone };
+		}
+
+		private static string BoardName(string type)
+		{
+			switch (type) {
+				case "PinscapePico": return "Pinscape Pico";
+				case "LedWiz": return "LED-Wiz";
+				case "PacLed64": return "PacLED64";
+				case "DudesCab": return "Dude's Cab";
+				case "FT245RBitbangController": return "FT245R relay board";
+				default: return type;
+			}
+		}
+
+		private static string Letters(string text) => new string((text ?? "").Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
 		/// <summary>The boards last detected; detects them the first time, and again when asked to.</summary>
 		private (IReadOnlyList<DofDetectedDevice> Devices, DateTime When) Detection(bool again)
@@ -468,17 +620,17 @@ namespace VisualPinball.Engine.DOF.Player
 		private static string DescribeCabinet(DofRevision revision, DofCatalog catalog)
 		{
 			if (!catalog.HasCabinet) {
-				return "No cabinet file: DOF sets up the boards it finds itself";
+				return "None, so DOF sets up the boards it finds itself. Hardware shows which.";
 			}
 			// as a game reads it: the cabinet file the global config names, its root and AutoConfigEnabled as libdof finds them
 			var autoConfig = DofGameSetup.AutoConfigEnabled(revision);
 			var controllers = string.Join(", ", catalog.Controllers.Select(c => c.SerialPort != null ? $"{c.Name} on {c.SerialPort}" : c.Name));
 			if (catalog.Controllers.Count == 0) {
 				return autoConfig
-					? "A cabinet file without controllers: DOF sets up the boards it finds"
-					: "A cabinet file without controllers, and automatic setup is off: DOF drives no board";
+					? "One without controllers, so DOF sets up the boards it finds itself. Hardware shows which."
+					: "One without controllers, and it turns DOF's own setup off: DOF drives no board";
 			}
-			return autoConfig ? controllers + ", and the boards DOF finds itself" : controllers;
+			return autoConfig ? controllers + ", and DOF sets up the other boards it finds itself" : controllers;
 		}
 
 		private static string When(DofRevision revision)
@@ -649,7 +801,6 @@ namespace VisualPinball.Engine.DOF.Player
 						output.Note = "Yours doesn't fit";
 					}
 				}
-				board.Rearrangeable = false;
 				board.Toys = Array.Empty<PluginOutputToy>();
 				board.AcceptsNewToys = false;
 				boards.Add(board);
@@ -912,23 +1063,25 @@ namespace VisualPinball.Engine.DOF.Player
 				outputs.Add(new PluginOutput(DofPortTest.Id(device.Number, port), number, name, channel) {
 					// a toy the user added is on no output of the configuration's
 					Note = port == number || ports.Added(port) ? "" : $"Moved from {port}",
-					// an RGB toy the header doesn't name can't be picked, but still be swapped or emptied; nor a toy of a device
-					// the board lists no toys for
-					Toy = toy > 0 && ports.At(toy).Name.Length > 0 && device.Number <= DofOutputWiring.MaxDevice ? ToyId(toy) : "",
+					// none for a device the board lists no toys for
+					Toy = toy > 0 && device.Number <= DofOutputWiring.MaxDevice ? ToyId(toy) : "",
 				});
 			}
 			var board = detected.FirstOrDefault(d => d.Device == device.Number);
 			var result = board != null
-				? new PluginOutputBoard($"{board.Type} {device.Number}", $"Device {device.Number} · {device.FileName}", outputs) { Rearrangeable = true }
-				: new PluginOutputBoard($"Device {device.Number}", device.FileName, outputs) { Rearrangeable = true };
+				? new PluginOutputBoard($"{board.Type} {device.Number}", $"Device {device.Number} · {device.FileName}", outputs)
+				: new PluginOutputBoard($"Device {device.Number}", device.FileName, outputs);
 			if (device.Number <= DofOutputWiring.MaxDevice) {
 				// the user's own toys are RGB or not as the user says; the configuration's as it has them
-				result.Toys = ports.Toys.Where(t => t.Name.Length > 0)
-					.Select(t => new PluginOutputToy(ToyId(t.Port), t.Name, t.Rgb) { RgbChangeable = ports.Added(t.Port) }).ToList();
+				// an RGB toy the header doesn't name goes by the outputs the configuration has it on
+				result.Toys = ports.Toys.Where(t => t.Name.Length > 0 || t.Rgb)
+					.Select(t => new PluginOutputToy(ToyId(t.Port), t.Name.Length > 0 ? t.Name : UnnamedRgbToy(t.Port), t.Rgb) { RgbChangeable = ports.Added(t.Port) }).ToList();
 				result.AcceptsNewToys = true;
 			}
 			return result;
 		}
+
+		internal static string UnnamedRgbToy(int port) => $"RGB toy of outputs {port}–{port + 2}";
 
 		// A toy by its first port: the red one of an RGB toy.
 		private static string ToyId(int port) => "p" + port.ToString(CultureInfo.InvariantCulture);
@@ -1124,71 +1277,6 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 		}
 
-		public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
-			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.") : SwapOutputs(first, second, count, cancellation), cancellation);
-
-		/// <summary>
-		/// Swaps what drives two runs of outputs of a device, by where they show: the ids are ports, which drive the outputs the
-		/// wiring gives them. An RGB toy's three outputs move together or not at all, unless they are apart already.
-		/// </summary>
-		private PluginActionResult SwapOutputs(string first, string second, int count, CancellationToken cancellation)
-		{
-			cancellation.ThrowIfCancellationRequested();
-			if (!DofPortTest.TryParse(first, out var device, out var firstPort) || !DofPortTest.TryParse(second, out var other, out var secondPort)) {
-				return new PluginActionResult(false, "Unknown output.");
-			}
-			// an output nothing drives has its number as a negative port
-			if (device != other) {
-				return new PluginActionResult(false, "Outputs move within their board only.");
-			}
-			if (device > DofOutputWiring.MaxDevice) {
-				return new PluginActionResult(false, $"Device {device} can't be rearranged: DOF takes devices 1 to {DofOutputWiring.MaxDevice}.");
-			}
-			// one folder for the whole change, should the host move the store meanwhile
-			var store = Store;
-			using var lease = store.AcquireForReading();
-			var revision = lease?.Revision;
-			var catalog = revision != null ? CatalogOf(revision) : null;
-			var entry = catalog?.Devices.FirstOrDefault(d => d.Number == device);
-			if (entry == null) {
-				return new PluginActionResult(false, "The configuration has no device " + device + ".");
-			}
-			lock (WiringFileLock) {
-				var wiring = ReadWiring(store.Root);
-				// the toys the user added tell their RGB toys, which move as a whole too
-				var names = ReadNames(store.Root);
-				if (wiring == null || names == null) {
-					return new PluginActionResult(false, "The output wiring could not be read, so nothing was changed. Try again.");
-				}
-				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, names);
-				var a = OutputAt(wiring, device, firstPort);
-				var b = OutputAt(wiring, device, secondPort);
-				if (count < 1 || a < 1 || b < 1 || a + count - 1 > ports.Outputs || b + count - 1 > ports.Outputs) {
-					return new PluginActionResult(false, "The outputs are not all on the board.");
-				}
-				if (a < b + count && b < a + count) {
-					return new PluginActionResult(false, "The outputs overlap.");
-				}
-				// An RGB toy on three outputs in a row: each run holds all three or none. One a new configuration put on outputs
-				// apart moves an output at a time, so it can be put back together.
-				var split = Split(ports, wiring, device, null, new[] { (a, count), (b, count) });
-				if (split != null) {
-					return new PluginActionResult(false, $"That would split {Toy(split)}: its red, green and blue move together.");
-				}
-				try {
-					wiring.Swap(device, a, b, count).Save(store.Root);
-				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentOutOfRangeException) {
-					Logger.Warn(e, "[DOF] Saving the output wiring failed.");
-					return new PluginActionResult(false, "Not rearranged: " + e.Message);
-				} finally {
-					ForgetWiring();
-				}
-				var moved = count == 1 ? $"outputs {a} and {b}" : $"outputs {a}–{a + count - 1} and {b}–{b + count - 1}";
-				Logger.Info($"[DOF] Swapped {moved} of device {device}.");
-				return new PluginActionResult(true, $"Swapped what drives {moved} of device {device}. {WhenItApplies()}");
-			}
-		}
-
 		// A game keeps the wiring it started with.
 		private static string WhenItApplies() => DofOwnership.InUse
 			? "The running game keeps the wiring it started with: it applies from the next game."
@@ -1226,7 +1314,7 @@ namespace VisualPinball.Engine.DOF.Player
 				if (toy == null) {
 					return Empty(ports, wiring, names, device, number);
 				}
-				return TryParseToy(toy, out var port) && ports.ToyOf(port) == port && ports.At(port).Name.Length > 0
+				return TryParseToy(toy, out var port) && ports.ToyOf(port) == port
 					? Give(ports, wiring, names, device, number, port)
 					: (false, "That toy is not on this board any more.", null, null);
 			}), cancellation);
@@ -1335,7 +1423,7 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			var split = Split(ports, wiring, device, toy, new[] { (number, moving.Count) });
 			if (split != null) {
-				return (false, $"That would split {Toy(split)}: its red, green and blue move together. Swap them instead.", null, null);
+				return (false, $"That would split {Toy(split)}: its red, green and blue move together. Give it other outputs first, or Nothing.", null, null);
 			}
 			// a toy on no output, off the board or apart has no place to give back: what it displaces is on no output then,
 			// rather than off the board or apart in its turn
@@ -1486,18 +1574,15 @@ namespace VisualPinball.Engine.DOF.Player
 		{
 			try {
 				switch (action) {
-					case "import-zip": return Import(request.Settings.String("ImportZip").Trim(), DofImportMode.Merge, request.Settings, "Choose the zip or file to import.");
-					case "import-folder": return Import(request.Settings.String("ImportFolder").Trim(), DofImportMode.Replace, request.Settings, "Choose the folder to import.");
-					case "import-config-tool": return ImportFromConfigTool(request.Settings, cancellation);
+					case "import-zip": return Import(request.Settings.String("ImportZip").Trim(), DofImportMode.Merge, request, "Choose the zip or file to import.");
+					case "import-folder": return Import(request.Settings.String("ImportFolder").Trim(), DofImportMode.Replace, request, "Choose the folder to import.");
+					case "import-config-tool": return ImportFromConfigTool(request, cancellation);
 					case "show-import": return ShowImport();
-					case "rollback":
-						return Store.Rollback()
-							? new PluginActionResult(true, "The previous configuration is active again. It applies from the next game.")
-							: new PluginActionResult(false, "There is no previous configuration.");
+					case "clear-config": return ClearConfiguration(request);
 					case "apply-serial-overrides": return ApplySerialOverrides(request.Settings);
 					case "detect": return Detect();
 					case "all-off": return AllOff(leases, cancellation);
-					case "reset-wiring": return ResetWiring();
+					case "reset-wiring": return ResetWiring(request);
 					default: return new PluginActionResult(false, "Unknown DOF action.");
 				}
 			} catch (DofException e) {
@@ -1506,25 +1591,48 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 		}
 
-		private PluginActionResult Import(string source, DofImportMode mode, PluginSettingsSnapshot settings, string missing)
+		private PluginActionResult Import(string source, DofImportMode mode, PluginChoiceRequest request, string missing)
 		{
 			if (source.Length == 0) {
 				return new PluginActionResult(false, missing);
 			}
-			// the ports go into the import itself, so undoing it restores the configuration before it
-			var overrides = SerialOverrides(settings);
+			// not asked about what isn't there
+			if (!File.Exists(source) && !Directory.Exists(source)) {
+				return new PluginActionResult(false, "Not found: " + source);
+			}
+			// one file other than a zip is that file alone, which may well be the cabinet file
+			var single = File.Exists(source) && !source.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+			// a format of its own, braces and all
+			var file = Path.GetFileName(source).Replace("{", "{{").Replace("}", "}}");
+			var replacing = AskBeforeReplacing(request, mode == DofImportMode.Replace
+				? "Importing the folder replaces the whole configuration imported {0}, your cabinet file and LED strips included."
+				: single
+					? $"Importing replaces {file} of the configuration imported {{0}}. Its other files stay."
+					: "Importing replaces the ini files of the configuration imported {0}, and the other files the import has. Files it doesn't have stay, such as your cabinet file with its LED strips.");
+			if (replacing != null) {
+				return replacing.Value;
+			}
+			// the ports go into the import itself
+			var overrides = SerialOverrides(request.Settings);
 			var report = new DofImporter(Store).Import(source, mode, overrides);
 			Logger.Info("[DOF] Import of " + source + ":\n" + report);
 			return Imported(report, overrides, "Imported.");
 		}
 
 		/// <summary>Downloads the cabinet's configuration from the DOF Config Tool with its API key, and imports it as a zip of it.</summary>
-		private PluginActionResult ImportFromConfigTool(PluginSettingsSnapshot settings, CancellationToken cancellation)
+		private PluginActionResult ImportFromConfigTool(PluginChoiceRequest request, CancellationToken cancellation)
 		{
+			var settings = request.Settings;
 			var key = settings.String("ConfigToolKey").Trim();
 			var problem = DofConfigToolClient.CheckKey(key);
 			if (problem != null) {
 				return new PluginActionResult(false, problem);
+			}
+			// asked before the download: nothing is fetched for an import the user doesn't want
+			var replacing = AskBeforeReplacing(request,
+				"The download replaces the ini files of the configuration imported {0}. Files it doesn't have stay, such as your cabinet file with its LED strips.");
+			if (replacing != null) {
+				return replacing.Value;
 			}
 			byte[] zip;
 			using (var client = new DofConfigToolClient("VisualPinballEngine-DOF/" + Descriptor.Version, ConfigToolHandler?.Invoke())) {
@@ -1536,6 +1644,50 @@ namespace VisualPinball.Engine.DOF.Player
 			var report = new DofImporter(Store).ImportDownload(zip, DofConfigToolClient.Origin, overrides, cancellation);
 			Logger.Info($"[DOF] Import of {zip.Length} bytes from {DofConfigToolClient.Origin}:\n{report}");
 			return Imported(report, overrides, "Downloaded and imported.");
+		}
+
+		/// <summary>
+		/// The question an import asks when there is a configuration it replaces, and the user hasn't agreed yet; null when it
+		/// can go ahead. There is no going back: the configuration it replaces is deleted.
+		/// </summary>
+		/// <param name="request">The action's request, confirmed or not.</param>
+		/// <param name="what">What the import replaces, with {0} for when the configuration was imported.</param>
+		private PluginActionResult? AskBeforeReplacing(PluginChoiceRequest request, string what)
+		{
+			if (request.Confirmed) {
+				return null;
+			}
+			var active = Store.Active;
+			if (active == null) {
+				return null;
+			}
+			return PluginActionResult.Ask(new PluginConfirmation("Replace your DOF configuration?",
+				string.Format(CultureInfo.InvariantCulture, what, When(active)) + " This can't be undone.", "Replace"));
+		}
+
+		// The configuration the last Clear question was about: the user agreed to clear that one, not one imported meanwhile, such
+		// as by another player using the same folder.
+		private string _clearAsked;
+
+		private PluginActionResult ClearConfiguration(PluginChoiceRequest request)
+		{
+			var active = Store.Active;
+			if (active == null) {
+				return new PluginActionResult(false, "No DOF configuration is imported.");
+			}
+			if (!request.Confirmed) {
+				Volatile.Write(ref _clearAsked, active.Id);
+				return PluginActionResult.Ask(new PluginConfirmation("Clear your DOF configuration?",
+					$"This removes the configuration imported {When(active)}, your cabinet file and LED strips included. DOF drives no toys from the next game until you import a configuration again. This can't be undone.",
+					"Clear"));
+			}
+			var asked = Interlocked.Exchange(ref _clearAsked, null);
+			// the one the user agreed to clear, not one an import activated since
+			if (asked != null && asked != active.Id || !Store.Clear(active.Id)) {
+				return new PluginActionResult(false, "The configuration changed meanwhile. Look at it again, then clear it.");
+			}
+			Logger.Info("[DOF] Configuration " + active.Id + " cleared.");
+			return new PluginActionResult(true, "Cleared. From the next game DOF drives no toys until you import a configuration.");
 		}
 
 		private static PluginActionResult Imported(DofImportReport report, IReadOnlyDictionary<string, string> overrides, string done)
@@ -1578,7 +1730,7 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			var report = revision.ReadReport();
 			text.Append(string.IsNullOrWhiteSpace(report) ? $"Revision {revision.Id} has no import report." : report.Trim());
-			return new PluginActionResult(true, text.ToString());
+			return PluginActionResult.WithDetails(true, "", new PluginDetails("The imported configuration", text.ToString()));
 		}
 
 		private PluginActionResult ApplySerialOverrides(PluginSettingsSnapshot settings)
@@ -1693,22 +1845,26 @@ namespace VisualPinball.Engine.DOF.Player
 			return new PluginActionResult(success, message);
 		}
 
-		private PluginActionResult ResetWiring()
+		private PluginActionResult ResetWiring(PluginChoiceRequest request)
 		{
 			var root = Store.Root;
+			if (!request.Confirmed && !(ReadWiring(root)?.IsEmpty ?? false)) {
+				return PluginActionResult.Ask(new PluginConfirmation("Reset the wiring?",
+					"Every output gets what the configuration puts on it again: the toys you moved go back, on every board. This can't be undone.", "Reset"));
+			}
 			lock (WiringFileLock) {
 				var wiring = ReadWiring(root);
 				if (wiring == null) {
 					return new PluginActionResult(false, "The output wiring could not be read, so nothing was changed. Try again.");
 				}
 				if (wiring.IsEmpty) {
-					return new PluginActionResult(false, "No output is rearranged.");
+					return new PluginActionResult(false, "No output is moved.");
 				}
 				try {
 					DofOutputWiring.None.Save(root);
 				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
 					Logger.Warn(e, "[DOF] Removing the output wiring failed.");
-					return new PluginActionResult(false, "Not undone: " + e.Message);
+					return new PluginActionResult(false, "Not reset: " + e.Message);
 				} finally {
 					ForgetWiring();
 				}
