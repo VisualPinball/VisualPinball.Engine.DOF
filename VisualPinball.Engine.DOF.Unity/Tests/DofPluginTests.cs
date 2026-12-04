@@ -445,30 +445,35 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			}
 		}
 
-		private static PluginChoiceRequest Request(JObject settings = null) => new PluginChoiceRequest(null, new PluginSettingsSnapshot(1, settings ?? new JObject()), "windows");
+		private static PluginChoiceRequest Request(JObject settings = null, bool confirmed = false)
+			=> new PluginChoiceRequest(null, new PluginSettingsSnapshot(1, settings ?? new JObject()), "windows") { Confirmed = confirmed };
 
-		private static PluginActionResult Swap(DofTestHost host, string first, string second, int count = 1)
-			=> host.Factory.SwapOutputsAsync("outputs", first, second, count, Request(), CancellationToken.None).Result;
+		private static PluginActionResult ResetWiring(DofTestHost host, bool confirmed = true)
+			=> host.Factory.RunActionAsync("reset-wiring", Request(confirmed: confirmed), CancellationToken.None).Result;
+
+		private static IReadOnlyCollection<string> HiddenDeviceFields(DofTestHost host)
+			=> host.Factory.DescribeAsync("devices", Request(), CancellationToken.None).Result.HiddenFields;
 
 		private static IReadOnlyList<PluginOutput> Outputs(DofTestHost host)
 			=> host.Factory.DescribeOutputsAsync("outputs", Request(), CancellationToken.None).Result.Boards.Single().Outputs;
 
 		[Test]
-		public void RearrangesOutputsForTheMapAndTheTests()
+		public void MovesToysForTheMapAndTheTests()
 		{
 			var native = new RecordingTestNative();
 			var host = Host();
 			host.Factory.TestNativeFactory = _ => native;
 			host.Factory.PulseDuration = TimeSpan.FromMilliseconds(20);
 			host.Import(361, "vpetest,S1,0,E2 White", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\"");
-			Assert.That(host.Factory.DescribeOutputsAsync("outputs", Request(), CancellationToken.None).Result.Boards.Single().Rearrangeable, Is.True);
-			Assert.That(host.Factory.DescribeAsync("devices", Request(), CancellationToken.None).Result.UnavailableActions, Does.Contain("ResetWiring"), "nothing to undo yet");
+			Assert.That(HiddenDeviceFields(host), Does.Contain("ResetWiring"), "nothing to reset yet");
 
-			var swapped = Swap(host, "1:1", "1:2");
-			Assert.That(swapped.Success, Is.True, swapped.Message);
+			// the output a toy moves to gives what it drove to the output the toy leaves
+			var moved = Assign(host, "1:2", "p1");
+			Assert.That(moved.Success, Is.True, moved.Message);
 			var outputs = Outputs(host);
 			Assert.That(outputs.Take(2).Select(o => (o.Number, o.Id, o.Label, o.Note)), Is.EqualTo(new[] { (1, "1:2", "", "Moved from 2"), (2, "1:1", "Knocker", "Moved from 1") }));
 			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.True, "kept with the configurations");
+			Assert.That(HiddenDeviceFields(host), Does.Not.Contain("ResetWiring"));
 
 			// A test pulses the port, which DOF routes to the output it is cabled to.
 			var pulse = Pulse(host, "1:1");
@@ -477,38 +482,56 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(pulse.Message, Does.Contain("on output 2 of device 1"), "named after the output it drives");
 
 			// An RGB toy moves as a whole.
-			Assert.That(Swap(host, "1:3", "1:7").Message, Does.Contain("would split Flasher"));
-			Assert.That(Swap(host, "1:3", "1:5", 3).Message, Does.Contain("overlap"));
-			swapped = Swap(host, "1:3", "1:6", 3);
-			Assert.That(swapped.Success, Is.True, swapped.Message);
+			Assert.That(Assign(host, "1:4", "p1").Message, Does.Contain("would split Flasher"));
+			moved = Assign(host, "1:6", "p3");
+			Assert.That(moved.Success, Is.True, moved.Message);
 			outputs = Outputs(host);
 			Assert.That(outputs.Skip(5).Take(3).Select(o => (o.Number, o.Label, o.Channel)), Is.EqualTo(new[] {
 				(6, "Flasher", PluginOutputChannel.Red), (7, "Flasher", PluginOutputChannel.Green), (8, "Flasher", PluginOutputChannel.Blue),
 			}));
 			Assert.That(outputs.Skip(2).Take(3).Select(o => o.Id), Is.EqualTo(new[] { "1:6", "1:7", "1:8" }));
-			Assert.That(Swap(host, "1:1", "2:1").Success, Is.False, "within a board only");
 
-			var reset = RunAction(host, "reset-wiring");
+			// it asks first, as it can't be undone
+			var reset = ResetWiring(host, false);
+			Assert.That(reset.Confirmation, Is.Not.Null);
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.True, "nothing reset before the user agrees");
+			reset = ResetWiring(host);
 			Assert.That(reset.Success, Is.True, reset.Message);
 			Assert.That(Outputs(host).Select(o => o.Id), Is.EqualTo(Enumerable.Range(1, 32).Select(p => "1:" + p)));
 			Assert.That(Outputs(host).All(o => o.Note.Length == 0), Is.True);
 			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.False);
-			Assert.That(RunAction(host, "reset-wiring").Success, Is.False, "nothing left to undo");
+			Assert.That(HiddenDeviceFields(host), Does.Contain("ResetWiring"));
+			reset = ResetWiring(host, false);
+			Assert.That((reset.Success, reset.Confirmation), Is.EqualTo((false, (PluginConfirmation)null)), "nothing left to reset, nor to ask about");
 		}
 
 		[Test]
-		public void AnRgbToyANewConfigurationPutsApartMovesAnOutputAtATime()
+		public void AnRgbToyTheHeaderDoesNotNameIsChosenByItsOutputs()
 		{
 			var host = Host();
-			host.Import(364, "vpetest,S1");
-			Assert.That(Swap(host, "1:2", "1:5").Success, Is.True);
+			host.Import(373, "vpetest,S1,0,E2 White", null, "\"Rom\",\"Knocker\"");
+			var board = Board(host);
+			Assert.That(board.Toys.Select(t => (t.Id, t.Label, t.Rgb)), Is.EqualTo(new[] { ("p1", "Knocker", false), ("p3", "RGB toy of outputs 3–5", true) }));
+			Assert.That(board.Outputs.Take(5).Select(o => o.Toy), Is.EqualTo(new[] { "p1", "", "p3", "p3", "p3" }));
+			var moved = Assign(host, "1:10", "p3");
+			Assert.That(moved.Success, Is.True, moved.Message);
+			Assert.That(Board(host).Outputs.Skip(9).Take(3).Select(o => (o.Id, o.Channel)), Is.EqualTo(new[] {
+				("1:3", PluginOutputChannel.Red), ("1:4", PluginOutputChannel.Green), ("1:5", PluginOutputChannel.Blue) }));
+		}
+
+		[Test]
+		public void AnRgbToyANewConfigurationPutsApartIsPutBackTogether()
+		{
+			var host = Host();
+			host.Import(364, "vpetest,S1,S2", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			Assert.That(Assign(host, "1:5", "p2").Success, Is.True);
 			host.Import(364, "vpetest,E2 White", null, "\"Rom\",\"Flasher\"");
 			var outputs = Outputs(host);
 			Assert.That(outputs.Take(5).Select(o => o.Channel), Is.EqualTo(new[] {
 				PluginOutputChannel.Red, PluginOutputChannel.None, PluginOutputChannel.Blue, PluginOutputChannel.None, PluginOutputChannel.Green,
 			}), "the green drives output 5");
 			Assert.That(outputs[1].Id, Is.EqualTo("1:5"), "port 5 drives output 2");
-			var moved = Swap(host, "1:2", "1:5");
+			var moved = Assign(host, "1:1", "p1");
 			Assert.That(moved.Success, Is.True, "the green goes back between its red and blue: " + moved.Message);
 			Assert.That(Outputs(host).Take(3).Select(o => o.Channel), Is.EqualTo(new[] { PluginOutputChannel.Red, PluginOutputChannel.Green, PluginOutputChannel.Blue }));
 		}
@@ -584,7 +607,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(Pulse(host, "1:6").Success, Is.True);
 			Assert.That(native.Calls.Single(c => c.StartsWith("map:1:")), Does.Contain("-1"));
 
-			var reset = RunAction(host, "reset-wiring");
+			var reset = ResetWiring(host);
 			Assert.That(reset.Success, Is.True, reset.Message);
 			Assert.That(Board(host).Outputs.Take(6).Select(o => o.Label), Is.EqualTo(new[] { "Knocker", "", "Flasher", "Flasher", "Flasher", "Shaker" }));
 		}
@@ -609,7 +632,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			// kept across imports, and on no output after the wiring is undone, where it drives nothing
 			host.Import(366, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
 			Assert.That(Board(host).Outputs[1].Label, Is.EqualTo("Gear motor"));
-			Assert.That(RunAction(host, "reset-wiring").Success, Is.True);
+			Assert.That(ResetWiring(host).Success, Is.True);
 			board = Board(host);
 			Assert.That(board.Outputs[1].Label, Is.EqualTo("Shaker"));
 			Assert.That(board.Toys.Select(t => t.Label), Does.Contain("Gear motor"));
@@ -688,8 +711,8 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(result.Success, Is.True, result.Message);
 			Assert.That(Board(host).Outputs.Skip(19).Take(3).Select(o => o.Channel), Is.EqualTo(new[] {
 				PluginOutputChannel.Red, PluginOutputChannel.Green, PluginOutputChannel.Blue }));
-			Assert.That(Swap(host, "1:" + (lamp + 2), Board(host).Outputs[0].Id).Message, Does.Contain("would split Lamp"));
-			Assert.That(Swap(host, "1:" + lamp, Board(host).Outputs[0].Id, 3).Success, Is.True, "all of it moves");
+			Assert.That(Assign(host, Board(host).Outputs[20].Id, "p1").Message, Does.Contain("would split Lamp"));
+			Assert.That(Assign(host, Board(host).Outputs[0].Id, "p" + lamp).Success, Is.True, "all of it moves");
 			Assert.That(Board(host).Outputs.Take(3).Select(o => (o.Label, o.Channel)), Is.EqualTo(new[] {
 				("Lamp", PluginOutputChannel.Red), ("Lamp", PluginOutputChannel.Green), ("Lamp", PluginOutputChannel.Blue) }));
 
@@ -796,12 +819,12 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[UnityTest]
-		public IEnumerator GamesUseTheRearrangedOutputs()
+		public IEnumerator GamesUseTheMovedToys()
 		{
 			const int universe = 363;
 			var host = Host();
-			host.Import(universe, "vpetest,S1,S2");
-			Assert.That(Swap(host, "1:1", "1:2").Success, Is.True);
+			host.Import(universe, "vpetest,S1,S2", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			Assert.That(Assign(host, "1:2", "p1").Success, Is.True);
 			var feed = host.PublishFeed();
 			var game = host.Game();
 			yield return host.Await(host.Plugin.PrepareGameAsync(game, CancellationToken.None), "prepare");
@@ -1126,7 +1149,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			var map = GameOutputs(host);
 			Assert.That(map.TriggersEditable, Is.True);
 			var board = map.Boards.Single();
-			Assert.That((board.Rearrangeable, board.Toys.Count, board.AcceptsNewToys), Is.EqualTo((false, 0, false)), "what drives an output is chosen for every game");
+			Assert.That((board.Toys.Count, board.AcceptsNewToys), Is.EqualTo((0, false)), "what drives an output is chosen for every game");
 			Assert.That(board.Outputs.All(o => o.Toy.Length == 0), Is.True);
 			Assert.That(board.Outputs.Take(5).Select(o => o.Trigger), Is.EqualTo(new[] { "S1", "", "E2 White", "", "" }), "an RGB toy's on its red");
 			Assert.That(board.Outputs.Any(o => o.TriggerChanged), Is.False);
@@ -1304,26 +1327,145 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That((refused.Success, refused.Message), Is.EqualTo((false, DofConfigToolClient.CheckKey(""))));
 			Assert.That(tool.Asked, Is.Empty);
 
+			// a configuration to replace: asked first, before anything is downloaded
+			var settings = new JObject { ["ConfigToolKey"] = " Key0123456789 " };
+			var asked = host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result;
+			Assert.That(asked.Confirmation, Is.Not.Null);
+			Assert.That(asked.Confirmation.Message, Does.Contain("replaces the ini files").And.Contain("can't be undone"));
+			Assert.That(tool.Asked, Is.Empty);
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(before));
+
 			// a key the Config Tool doesn't know: the configuration stays
 			tool.Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized) {
 				Content = new System.Net.Http.StringContent("API Error: Invalid API key passed") };
-			var settings = new JObject { ["ConfigToolKey"] = " Key0123456789 " };
-			var unknown = host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result;
+			var unknown = host.Factory.RunActionAsync("import-config-tool", Request(settings, true), CancellationToken.None).Result;
 			Assert.That(unknown.Success, Is.False);
 			Assert.That(unknown.Message, Does.Contain("doesn't know this API key").And.Not.Contain("Key0123456789"));
 			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(before));
 
 			// the cabinet's zip, merged as a zip the user imports: the cabinet file stays
 			tool.Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(ConfigZip("vpetest,S2")) };
-			var result = host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result;
+			var result = host.Factory.RunActionAsync("import-config-tool", Request(settings, true), CancellationToken.None).Result;
 			Assert.That(result.Success, Is.True, result.Message);
 			Assert.That(result.Message, Does.StartWith("Downloaded and imported."));
+			Assert.That(Directory.Exists(Path.Combine(host.Factory.Store.Root, "revisions", before)), Is.False, "the configuration it replaced is gone");
 			Assert.That(tool.Asked.Last(), Is.EqualTo("https://configtool.vpuniverse.com/api.php?query=getconfig&apikey=Key0123456789"));
 			var revision = host.Factory.Store.Active;
 			Assert.That(revision.Id, Is.Not.EqualTo(before));
 			Assert.That(revision.ReadOrigin(), Is.EqualTo(DofConfigToolClient.Origin));
 			Assert.That(File.ReadAllText(Path.Combine(revision.ConfigDir, "directoutputconfig.ini")), Does.Contain("vpetest,S2"));
 			Assert.That(DofCatalog.Load(revision).HasCabinet, Is.True);
+		}
+
+		[Test]
+		public void BoardCardsSayWhetherAGameSetsThemUp()
+		{
+			DofPluginFactory.BoardUse Use(bool cabinet, bool auto, (string, int)[] boards, params int[] inis) => new DofPluginFactory.BoardUse(cabinet, auto, boards, inis);
+			var none = new (string, int)[0];
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, null), Is.EqualTo(("Not in use: no configuration is imported", PluginInfoTone.Neutral)));
+
+			// without a cabinet file, DOF sets up every board it finds, and its ini file drives it
+			Assert.That(DofPluginFactory.Status("PacLed64", 20, Use(false, true, none, 1, 20)),
+				Is.EqualTo(("Set up by DOF, and games drive it with directoutputconfig20.ini", PluginInfoTone.Good)));
+			Assert.That(DofPluginFactory.Status("PacLed64", 21, Use(false, true, none, 1, 20)),
+				Is.EqualTo(("Set up by DOF, but nothing drives it: the configuration has no directoutputconfig21.ini", PluginInfoTone.Warning)));
+			// a Pinscape knows its unit itself: the files of its range
+			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(false, true, none, 51)),
+				Is.EqualTo(("Set up by DOF, and games drive it with directoutputconfig51.ini if that is its unit", PluginInfoTone.Good)));
+			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(false, true, none, 51, 52, 30)).Text,
+				Is.EqualTo("Set up by DOF, and games drive it with the one of directoutputconfig51.ini, directoutputconfig52.ini of its unit"));
+			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(false, true, none, 30)).Text,
+				Is.EqualTo("Set up by DOF, but nothing drives it: the configuration has no ini file for devices 51–66"));
+
+			// a cabinet file sets up the boards it names; the others only while DOF's own setup is on
+			var ledWiz1 = new[] { ("LedWiz", 1) };
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, Use(true, false, ledWiz1)), Is.EqualTo(("Set up by your cabinet file", PluginInfoTone.Good)));
+			Assert.That(DofPluginFactory.Status("PacDrive", 19, Use(true, true, ledWiz1, 19)).Tone, Is.EqualTo(PluginInfoTone.Good));
+			Assert.That(DofPluginFactory.Status("PacDrive", 19, Use(true, false, ledWiz1, 19)),
+				Is.EqualTo(("Not set up: your cabinet file doesn't name it and turns DOF's own setup off", PluginInfoTone.Warning)));
+			// by its number where libdof goes by one: LedWiz 2 isn't the cabinet file's LedWiz 1, PacLed64 Id 2 is device 21
+			Assert.That(DofPluginFactory.Status("LedWiz", 2, Use(true, false, ledWiz1, 2)).Tone, Is.EqualTo(PluginInfoTone.Warning));
+			Assert.That(DofPluginFactory.Status("PacLed64", 21, Use(true, false, new[] { ("PacLed64", 2) })).Tone, Is.EqualTo(PluginInfoTone.Good));
+			Assert.That(DofPluginFactory.Status("PacUIO", 28, Use(true, false, new[] { ("PacUIO", 0) })).Tone, Is.EqualTo(PluginInfoTone.Warning));
+			// only a Pinscape knows its unit
+			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(true, false, new[] { ("Pinscape", 1) }, 51)),
+				Is.EqualTo(("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral)));
+		}
+
+		[Test]
+		public void ImportsThroughOneButtonWithAWizard()
+		{
+			var groups = DofPluginFactory.SettingsSchema.Groups;
+			var configuration = groups.Single(g => g.Title == "Configuration");
+			var import = configuration.Fields.Single(f => f.Id == "Import");
+			Assert.That((import.Kind, import.AttachTo), Is.EqualTo((SettingKind.Action, "ActiveConfig")));
+			Assert.That(import.Wizard, Is.Not.Null, "the button opens the wizard");
+			Assert.That(import.Wizard.Choices.Select(c => (c.Label, c.FieldId, c.Action)), Is.EqualTo(new[] {
+				("By zip file", "ImportZip", "import-zip"),
+				("By existing folder", "ImportFolder", "import-folder"),
+				("By API key", "ConfigToolKey", "import-config-tool"),
+			}));
+			// Browse offers zip files first
+			var zip = DofPluginFactory.SettingsSchema.Fields.Single(f => f.Id == "ImportZip");
+			Assert.That(zip.FileFilters.Select(f => f.Name), Is.EqualTo(new[] { "Zip files", "All files" }));
+			Assert.That(zip.FileFilters[0].Matches(@"C:\Downloads\directoutputconfig.ZIP"), Is.True);
+			Assert.That(zip.FileFilters[0].Matches("Cabinet.xml"), Is.False);
+			Assert.That(zip.FileFilters[1].Matches("Cabinet.xml"), Is.True);
+
+			// the old way of showing every import on the page is gone
+			Assert.That(groups.Select(g => g.Title), Has.None.StartsWith("Import"));
+			Assert.That(groups.SelectMany(g => g.Fields).Select(f => f.Id), Has.None.EqualTo("ImportZipAction").And.None.EqualTo("ImportFolderAction").And.None.EqualTo("ConfigToolDownload"));
+
+			// each way runs: without its value, it says what is missing
+			var host = Host();
+			foreach (var choice in import.Wizard.Choices) {
+				var result = host.Factory.RunActionAsync(choice.Action, Request(), CancellationToken.None).Result;
+				Assert.That((result.Success, result.Confirmation), Is.EqualTo((false, (PluginConfirmation)null)), choice.Label);
+				Assert.That(result.Message, Is.Not.Empty, choice.Label);
+			}
+		}
+
+		[Test]
+		public void ClearsTheConfigurationOnceTheUserAgreed()
+		{
+			var host = Host();
+			var fields = DofPluginFactory.SettingsSchema.Groups.SelectMany(g => g.Fields).Select(f => f.Id).ToArray();
+			Assert.That(fields, Does.Contain("ClearConfig").And.Not.Contain("Rollback"));
+			var none = host.Factory.RunActionAsync("clear-config", Request(), CancellationToken.None).Result;
+			Assert.That((none.Success, none.Confirmation), Is.EqualTo((false, (PluginConfirmation)null)), "nothing to clear, nothing to ask");
+			var info = host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Result;
+			// Import alone: nothing to show or clear
+			Assert.That(info.HiddenFields, Does.Contain("ClearConfig").And.Contain("ShowImport"));
+
+			host.Import(382, "vpetest,S1");
+			var active = host.Factory.Store.Active;
+			info = host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Result;
+			Assert.That(info.UnavailableActions, Is.Empty);
+			Assert.That(info.HiddenFields, Is.Empty);
+			Assert.That(info.Summary, Does.StartWith("Imported"));
+
+			var asked = host.Factory.RunActionAsync("clear-config", Request(), CancellationToken.None).Result;
+			Assert.That(asked.Confirmation, Is.Not.Null);
+			Assert.That(asked.Confirmation.ConfirmLabel, Is.EqualTo("Clear"));
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(active.Id), "asking changes nothing");
+
+			var cleared = host.Factory.RunActionAsync("clear-config", Request(confirmed: true), CancellationToken.None).Result;
+			Assert.That(cleared.Success, Is.True, cleared.Message);
+			Assert.That(host.Factory.Store.Active, Is.Null);
+			Assert.That(Directory.Exists(active.BasePath), Is.False);
+		}
+
+		[Test]
+		public void ShowsTheImportInADialog()
+		{
+			var host = Host();
+			host.Import(383, "vpetest,S1");
+			var result = host.Factory.RunActionAsync("show-import", Request(), CancellationToken.None).Result;
+			Assert.That(result.Success, Is.True);
+			Assert.That(result.Message, Is.Empty, "nothing under the row: the dialog says it");
+			Assert.That(result.Details, Is.Not.Null);
+			Assert.That(result.Details.Title, Is.Not.Empty);
+			Assert.That(result.Details.Text, Is.Not.Empty);
 		}
 
 		#endregion
