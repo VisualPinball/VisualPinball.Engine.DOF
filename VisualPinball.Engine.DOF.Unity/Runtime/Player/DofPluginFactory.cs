@@ -723,19 +723,20 @@ namespace VisualPinball.Engine.DOF.Player
 
 		/// <summary>
 		/// The game's outputs, those the configuration fires a toy with marked, and those it uses that the game doesn't list
-		/// added; when the game lists none, all it uses, not known to be missing.
+		/// added: missing where the game lists others of their kind, else not known to be, such as the events a table fires itself.
 		/// </summary>
 		internal static IReadOnlyList<PluginGameOutput> WithConfigured(IReadOnlyList<PluginGameOutput> named, IEnumerable<string> configured)
 		{
 			var used = new HashSet<string>(configured ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
 			var result = new List<PluginGameOutput>();
+			var listed = new HashSet<char>(named.Where(o => o.Trigger.Length > 0).Select(o => char.ToUpperInvariant(o.Trigger[0])));
 			foreach (var output in named) {
 				output.Configured = used.Remove(output.Trigger);
 				result.Add(output);
 			}
 			foreach (var trigger in used.Where(t => t.Length > 1 && t[0] != '$').OrderBy(t => "SLGWE".IndexOf(char.ToUpperInvariant(t[0])))
 				.ThenBy(t => t.Length).ThenBy(t => t, StringComparer.Ordinal)) {
-				result.Add(new PluginGameOutput(trigger.ToUpperInvariant(), "") { Kind = KindOf(trigger), Configured = true, Present = named.Count == 0 });
+				result.Add(new PluginGameOutput(trigger.ToUpperInvariant(), "") { Kind = KindOf(trigger), Configured = true, Present = !listed.Contains(char.ToUpperInvariant(trigger[0])) });
 			}
 			return result;
 		}
