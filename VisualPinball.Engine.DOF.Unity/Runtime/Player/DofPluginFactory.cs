@@ -205,7 +205,7 @@ namespace VisualPinball.Engine.DOF.Player
 			new PluginWizardChoice("By API key", "Download your configuration from the DOF Config Tool at VPUniverse directly, with your cabinet's API key. VPE contacts the Config Tool only for this.",
 				"ConfigToolKey", "import-config-tool", "Download and import"));
 
-		private static PluginSettingsSchema BuildSchema() => new PluginSettingsSchema(1,
+		private static PluginSettingsSchema BuildSchema() => new PluginSettingsSchema(2,
 			new PluginSettingsGroup("Configuration", "What DOF drives your toys with: the files of the DOF Config Tool and your cabinet file. A new configuration applies from the next game.",
 				new PluginField("ActiveConfig", "Imported configuration", SettingKind.Info) { Provider = "configuration" },
 				new PluginField("Import", "Import", SettingKind.Action) { AttachTo = "ActiveConfig", Wizard = ImportWizard },
@@ -236,10 +236,20 @@ namespace VisualPinball.Engine.DOF.Player
 					} },
 				new PluginField("ApplySerialOverrides", "Apply ports", SettingKind.Action) { Provider = "apply-serial-overrides", AttachTo = "SerialOverrides" }),
 			new PluginSettingsGroup("This game", "Which configuration rows the game uses, and what of the game fires each toy.",
-				new PluginField("Rom", "Game name", SettingKind.Choice) { Default = DofGameSetup.Auto, Scope = ConfigurationScope.GameOnly, Provider = "roms", FullWidth = true,
-					Description = "Automatic uses the ROM the game plays, or the name the table sets for DOF. A table mapping for the table's name is offered here." },
+				new PluginField("Rom", "Game name", SettingKind.Text) { Default = "", Scope = ConfigurationScope.GameOnly, Provider = "rom",
+					Description = "The name the configuration's rows for this game go by, from the ROM the game plays or the name the table sets for DOF. DOF takes the rows of exactly this name, else the rows named like its start, such as t2 for t2_l8. Empty it to go back to the game's own." },
 				new PluginField("GameOutputs", "What fires the toys", SettingKind.Outputs) { Scope = ConfigurationScope.GameOnly, Provider = GameOutputsProvider, FullWidth = true,
-					Description = "What the configuration's rows fire each toy with in this game. Choose a toy to fire it with something else: it applies to this game only, and stays when you import a configuration again." }));
+					Description = "What the configuration's rows fire each toy with in this game. Choose a toy to fire it with something else: it applies to this game only, and stays when you import a configuration again." })) {
+			// 2: the game name is typed, and an empty one is the game's own, which "auto" said before
+			Migrations = new Dictionary<int, Func<JObject, JObject>> {
+				[1] = values => {
+					if (values.Value<string>("Rom") == DofGameSetup.Auto) {
+						values.Remove("Rom");
+					}
+					return values;
+				},
+			},
+		};
 
 		#endregion
 
@@ -269,34 +279,50 @@ namespace VisualPinball.Engine.DOF.Player
 			var id = revision?.Id ?? "none";
 			var choices = new List<PluginChoice>();
 			switch (provider) {
-				case "roms": {
+				case "rom": {
+					// what the game name box shows while it has no name of the user's, and what the name gives
 					var game = request.Game;
-					string automatic;
 					if (catalog == null || game == null) {
-						automatic = "Uses the ROM the game plays, or the name the table sets for DOF.";
-					} else {
-						var (rom, problem) = DofGameSetup.ResolveRom(DofGameSetup.Auto, game.Value, null, null, catalog);
-						automatic = rom == null ? problem : problem ?? DescribeRows(catalog, rom, "Uses " + rom);
+						return new PluginChoiceCatalog(id, choices) {
+							EmptyMessage = catalog == null ? "Import a DOF configuration first: its rows go by game names." : "Choose a game in the library first.",
+						};
 					}
-					choices.Add(new PluginChoice(DofGameSetup.Auto, "Automatic", automatic));
+					var setting = request.Settings?.String("Rom", "") ?? "";
+					var own = setting.Trim().Length == 0 || string.Equals(setting, DofGameSetup.Auto, StringComparison.Ordinal);
+					var (rom, problem) = DofGameSetup.ResolveRom(setting, game.Value, null, null, catalog);
 					var mapping = DofGameSetup.TableMapping(catalog, DofGameSetup.TableNames(request.Package?.Path, request.Package?.Title));
-					if (mapping != null) {
-						// Table mappings go by the table's title, which another table can share: offered, never applied on their own.
-						choices.Add(new PluginChoice(mapping.Value.Value, $"{mapping.Value.Value} (table mapping)",
-							DescribeRows(catalog, mapping.Value.Value, $"The configuration maps \"{mapping.Value.Key}\" to it")));
+					// the configuration may know the table by its title: said, never used on its own, as another table can share it
+					var mapped = mapping != null && (rom == null || catalog.Match(rom).Count == 0)
+						? $" The configuration maps the table \"{mapping.Value.Key}\" to {mapping.Value.Value}: type that to use it." : "";
+					if (rom == null) {
+						return new PluginChoiceCatalog(id, choices) { EmptyMessage = (problem ?? "") + mapped };
 					}
-					if (catalog != null) {
-						foreach (var group in catalog.Rows.GroupBy(r => r.Rom, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)) {
-							if (mapping != null && string.Equals(group.Key, mapping.Value.Value, StringComparison.OrdinalIgnoreCase)) {
-								continue;
-							}
-							choices.Add(new PluginChoice(group.Key, group.Key, "Rows on " + Devices(catalog, group.Select(r => r.Device))));
-						}
+					var rows = catalog.Match(rom);
+					// the game's own name shown as the rows go by it, such as t2 for t2_l8, where they all have that name
+					var names = rows.Select(r => r.Rom).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+					var shown = own && names.Count == 1 ? names[0] : rom;
+					// what to check the name against: the game's ROM, the rows it takes, and the rows of games named alike that it
+					// doesn't, such as another game's of the same name, or a version the name is not specific enough for
+					var said = new StringBuilder();
+					var key = game.Value.Key?.Trim() ?? "";
+					said.Append(key.Length > 0 ? $"This game's ROM: {key}." : "This game has no ROM.");
+					// the table may name the game for DOF itself, which only shows as it runs
+					said.Append('\n').Append(rows.Count == 0
+						? (own ? $"Matches no rows, unless the table names the game for DOF itself.{mapped}" : $"Matches no rows: nothing in the cabinet responds to this game.{mapped}")
+						: "Matches " + string.Join("; ", rows.GroupBy(r => r.Rom, StringComparer.OrdinalIgnoreCase)
+							.Select(g => $"{g.Key} on {Devices(catalog, g.Select(r => r.Device))}")) + ".");
+					// games named alike: rows that start like the name, the game's own ROM rather than one with the gamelogic in front
+					var stem = (own && key.Length > 0 ? key : rom).Split('_')[0];
+					var alike = catalog.Rows.Select(r => r.Rom)
+						.Where(n => stem.Length > 0 && n.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && !names.Contains(n, StringComparer.OrdinalIgnoreCase))
+						.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+					if (alike.Count > 0) {
+						const int most = 12;
+						var listed = string.Join(", ", alike.Take(most)) + (alike.Count > most ? $" and {alike.Count - most} more" : "");
+						said.Append('\n').Append($"Doesn't match {listed}: type one to use its rows.");
 					}
-					return new PluginChoiceCatalog(id, choices) {
-						EmptyMessage = "Import a DOF configuration first.",
-						MissingSelectionMessage = "The configuration has no rows for this name any more.",
-					};
+					choices.Add(new PluginChoice(shown, shown, said.ToString()));
+					return new PluginChoiceCatalog(id, choices);
 				}
 				case "serial-controllers": {
 					foreach (var controller in catalog?.Controllers.Where(c => c.UsesSerialPort) ?? Enumerable.Empty<DofCatalogController>()) {
@@ -820,10 +846,10 @@ namespace VisualPinball.Engine.DOF.Player
 			if (game == null) {
 				return (null, Array.Empty<DofRomRow>(), "Choose a game to see what fires the toys in it.");
 			}
-			var setting = request.Settings?.String("Rom", DofGameSetup.Auto) ?? DofGameSetup.Auto;
+			var setting = request.Settings?.String("Rom", "") ?? "";
 			var (rom, problem) = DofGameSetup.ResolveRom(setting, game.Value, null, null, catalog);
 			if (rom == null) {
-				return (null, Array.Empty<DofRomRow>(), problem ?? "The game has no name DOF knows: choose one under Game name.");
+				return (null, Array.Empty<DofRomRow>(), problem ?? "The game has no name DOF knows: type the one the configuration uses under Game name.");
 			}
 			var rows = catalog.Match(rom);
 			return (rom, rows, rows.Count == 0 ? $"The configuration has no rows for {rom}, so nothing fires the toys in this game." : "");
