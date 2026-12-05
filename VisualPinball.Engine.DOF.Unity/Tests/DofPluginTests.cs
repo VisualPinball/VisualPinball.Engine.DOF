@@ -517,6 +517,18 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(moved.Success, Is.True, moved.Message);
 			Assert.That(Board(host).Outputs.Skip(9).Take(3).Select(o => (o.Id, o.Channel)), Is.EqualTo(new[] {
 				("1:3", PluginOutputChannel.Red), ("1:4", PluginOutputChannel.Green), ("1:5", PluginOutputChannel.Blue) }));
+
+			// named without rewiring, and back to the configuration's by its name in the list, or no name
+			var named = host.Factory.DescribeOutputAsync("outputs", "1:3", "Undercab", true, Request(), CancellationToken.None).Result;
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(Board(host).Outputs[9].Note, Is.EqualTo("Moved from 3 · Was an RGB toy"));
+			named = host.Factory.DescribeOutputAsync("outputs", "1:3", "", false, Request(), CancellationToken.None).Result;
+			Assert.That((named.Success, named.Message), Is.EqualTo((true, "Outputs 10 to 12 are the configuration's RGB toy again. What drives and fires them stays as it is.")));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofPortNames.FileName)), Is.False);
+			Assert.That(host.Factory.DescribeOutputAsync("outputs", "1:3", "Undercab", true, Request(), CancellationToken.None).Result.Success, Is.True);
+			named = host.Factory.DescribeOutputAsync("outputs", "1:3", "RGB toy of outputs 3–5", true, Request(), CancellationToken.None).Result;
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofPortNames.FileName)), Is.False);
 		}
 
 		[Test]
@@ -550,6 +562,90 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 
 		private static PluginActionResult Light(DofTestHost host, string output, byte red, byte green, byte blue)
 			=> host.Factory.TestOutputColorAsync("outputs", output, red, green, blue, Request(), CancellationToken.None).Result;
+
+		private static PluginActionResult Describe(DofTestHost host, string output, string name, bool rgb = false)
+			=> host.Factory.DescribeOutputAsync("outputs", output, name, rgb, Request(), CancellationToken.None).Result;
+
+		[Test]
+		public void AnOutputIsNamedWithoutRewiring()
+		{
+			var host = Host();
+			host.Import(374, "vpetest,S1,0,E2 White,S2,S3", null, "\"Rom\",\"Knocker\",\"\",\"Flasher\",\"\",\"\",\"Bumper\",\"Sling\"");
+			string Shown(int skip, int take) => string.Join(";", Board(host).Outputs.Skip(skip).Take(take).Select(o => $"{o.Id}={o.Label}/{o.Channel}/{o.Note}"));
+
+			// the configuration has the wrong toy on output 6: it is named, and the port still drives it
+			var named = Describe(host, "1:6", " Shaker ");
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(named.Message, Is.EqualTo("Output 6 is Shaker now. What drives and fires it stays as it is."));
+			Assert.That(Shown(5, 1), Is.EqualTo("1:6=Shaker/None/Was Bumper"));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.False, "nothing rewired");
+			Assert.That(Board(host).Toys.Select(t => t.Label), Does.Contain("Shaker").And.Not.Contain("Bumper"));
+			Assert.That(HiddenDeviceFields(host), Does.Not.Contain("ResetWiring"), "a name to reset");
+			// the game's page names it too
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:6").Label, Is.EqualTo("Shaker"));
+
+			// an RGB toy takes the next two outputs, and gives them back as a toy of one output
+			named = Describe(host, "1:6", "Shaker", true);
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(named.Message, Does.StartWith("Outputs 6 to 8 are Shaker now, an RGB toy, in place of Sling."));
+			Assert.That(Shown(5, 3), Is.EqualTo("1:6=Shaker/Red/Was Bumper;1:7=Shaker/Green/;1:8=Shaker/Blue/"));
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Skip(5).Take(3).Select(o => (o.Label, o.Channel)), Is.EqualTo(new[] {
+				("Shaker", PluginOutputChannel.None), ("Sling", PluginOutputChannel.None), ("", PluginOutputChannel.None) }), "the game's rows have a column for each");
+			Assert.That(Describe(host, "1:7", "Fan").Message, Is.EqualTo("Output 7 is the green of Shaker: name the toy on output 6, its red."));
+			Assert.That(Describe(host, "1:6", "Shaker").Success, Is.True);
+			Assert.That(Shown(5, 2), Is.EqualTo("1:6=Shaker/None/Was Bumper;1:7=Sling/None/"));
+
+			// the configuration's RGB toy stays one, and isn't split by one the user says is next to it
+			Assert.That(Describe(host, "1:3", "Flasher").Message, Does.Contain("stays one"));
+			Assert.That(Describe(host, "1:2", "Lamp", true).Message, Does.Contain("would split Flasher"));
+			named = Describe(host, "1:3", "Undercab", true);
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(Shown(2, 1), Is.EqualTo("1:3=Undercab/Red/Was Flasher"));
+			Assert.That(Describe(host, "1:31", "Lamp").Message, Does.StartWith("No configuration fires what output 31 drives"));
+
+			// one that isn't cabled in a row with the next two is rewired, not named
+			Assert.That(Assign(host, "1:9", "p1").Success, Is.True);
+			Assert.That(Describe(host, "1:7", "Lamp", true).Message, Does.Contain("output 9 has what the configuration puts on output 1. Turn on Rewire"));
+			// the name stays with the port where it moves
+			Assert.That(Assign(host, "1:10", "p6").Success, Is.True);
+			Assert.That(Board(host).Outputs.Single(o => o.Number == 10).Note, Is.EqualTo("Moved from 6 · Was Bumper"));
+			var nothing = Assign(host, "1:12", null);
+			Assert.That(nothing.Success, Is.True, nothing.Message);
+			Assert.That(Describe(host, "1:-12", "Fan").Message, Does.StartWith("Nothing drives output 12"));
+
+			// no toy; and what the configuration says is no name to keep
+			Assert.That(Describe(host, "1:7", "").Message, Is.EqualTo("Output 7 has no toy now. What drives and fires it stays as it is."));
+			Assert.That(Shown(6, 1), Is.EqualTo("1:7=/None/Was Sling"));
+			Assert.That(Describe(host, "1:7", "Sling").Success, Is.True);
+			Assert.That(Describe(host, "1:3", "Flasher", true).Success, Is.True);
+			Assert.That(DofPortNames.Load(host.Factory.Store.Root).PortsOf(1), Is.EqualTo(new[] { 6 }));
+
+			// a toy the user added is renamed
+			Assert.That(AddToy(host, "1:20", "Gear").Success, Is.True);
+			named = Describe(host, "1:" + DofToyNames.FirstPort, "Gear motor");
+			Assert.That(named.Success, Is.True, named.Message);
+			Assert.That(Board(host).Outputs.Single(o => o.Number == 20).Label, Is.EqualTo("Gear motor"));
+			Assert.That(Describe(host, "1:" + DofToyNames.FirstPort, "").Success, Is.False, "taken off with Rewire");
+
+			// the reset puts the names back too
+			var reset = ResetWiring(host);
+			Assert.That(reset.Success, Is.True, reset.Message);
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofPortNames.FileName)), Is.False);
+			Assert.That(Shown(5, 1), Is.EqualTo("1:6=Bumper/None/"));
+		}
+
+		[Test]
+		public void PutsTheNamesBackAsThePanelFoundThem()
+		{
+			var host = Host();
+			host.Import(375, "vpetest,S1", null, "\"Rom\",\"Knocker\",\"Shaker\"");
+			var snapshot = host.Factory.SnapshotOutputsAsync("outputs", Request(), CancellationToken.None).Result;
+			Assert.That(Describe(host, "1:2", "Fan").Success, Is.True);
+			var restored = host.Factory.RestoreOutputsAsync("outputs", snapshot, Request(), CancellationToken.None).Result;
+			Assert.That(restored.Success, Is.True, restored.Message);
+			Assert.That(Board(host).Outputs[1].Label, Is.EqualTo("Shaker"));
+			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofPortNames.FileName)), Is.False);
+		}
 
 		[Test]
 		public void AnOutputIsGivenAToyOrNothing()
