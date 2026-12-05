@@ -1360,13 +1360,32 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
-		public void ListsTheRomsOfTheConfiguration()
+		public void SuggestsTheNameTheRowsGoBy()
 		{
 			var host = Host();
-			host.Import(334, "vpetest,S1");
-			var catalog = host.Factory.DiscoverAsync("roms", new PluginChoiceRequest(new GameIdentity("pinmame", "vpetest_l1"), new PluginSettingsSnapshot(1), "windows"), CancellationToken.None).Result;
-			Assert.That(catalog.Choices.Select(c => c.Id), Is.EqualTo(new[] { "auto", "vpetest" }));
-			Assert.That(catalog.Choices[0].Description, Does.Contain("vpetest_l1 has rows on 1"));
+			host.Import(334, "vpetest,S1\r\nvpetest_pro,S2\r\nother,S3");
+			PluginChoiceCatalog Suggest(string setting) => host.Factory.DiscoverAsync("rom", new PluginChoiceRequest(new GameIdentity("pinmame", "vpetest_l1"),
+				new PluginSettingsSnapshot(1, setting == null ? new JObject() : new JObject { ["Rom"] = setting }), "windows"), CancellationToken.None).Result;
+			// the ROM finds the rows by its start: shown as they go by it
+			var catalog = Suggest(null);
+			Assert.That(catalog.Choices.Select(c => c.Id), Is.EqualTo(new[] { "vpetest" }));
+			Assert.That(catalog.Choices[0].Description, Is.EqualTo("This game's ROM: vpetest_l1.\nMatches vpetest on 1 (directoutputconfig.ini).\n"
+				+ "Doesn't match vpetest_pro: type one to use its rows."));
+			// the user's own name, as typed, and what it gives
+			catalog = Suggest("vpetest_x");
+			Assert.That(catalog.Choices.Select(c => c.Id), Is.EqualTo(new[] { "vpetest_x" }));
+			catalog = Suggest("missing");
+			Assert.That(catalog.Choices[0].Description, Does.Contain("Matches no rows"));
+			Assert.That(Suggest("vpetest_pro").Choices[0].Description, Does.Contain("Matches vpetest_pro on 1").And.Contain("Doesn't match vpetest:"));
+			Assert.That(Suggest("auto").Choices.Select(c => c.Id), Is.EqualTo(new[] { "vpetest" }), "saved by an earlier version: the game's own");
+		}
+
+		[Test]
+		public void ForgetsTheAutomaticGameNameOfEarlierVersions()
+		{
+			var schema = Host().Factory.Schema;
+			Assert.That(schema.Upgrade(new PluginSettingsSnapshot(1, new JObject { ["Rom"] = "auto" })).Values.ContainsKey("Rom"), Is.False, "empty is the game's own");
+			Assert.That(schema.Upgrade(new PluginSettingsSnapshot(1, new JObject { ["Rom"] = "t2" })).Values.Value<string>("Rom"), Is.EqualTo("t2"));
 		}
 
 		[UnityTest]

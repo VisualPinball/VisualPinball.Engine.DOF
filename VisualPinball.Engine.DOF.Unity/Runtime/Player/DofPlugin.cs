@@ -132,7 +132,7 @@ namespace VisualPinball.Engine.DOF.Player
 				var lamps = LampsOf(scene);
 				var gameName = components.Select(c => c.GameName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
 				// The ini rows drive the outputs: the session loads no table XML config (DofSession).
-				(_rom, _romProblem) = DofGameSetup.ResolveRom(game.Settings.String("Rom", DofGameSetup.Auto), game.Identity, RunningRom(scene, game.Identity), gameName, catalog);
+				(_rom, _romProblem) = DofGameSetup.ResolveRom(game.Settings.String("Rom", ""), game.Identity, RunningRom(scene, game.Identity), gameName, catalog);
 
 				// One DOF instance per process: a previous game's may still be finishing.
 				var ownership = DofOwnership.TryAcquire();
@@ -490,7 +490,7 @@ namespace VisualPinball.Engine.DOF.Player
 				// ROM, or have a name for DOF, with rows of their own: on a port where the user's trigger of those doesn't apply,
 				// the page's does, where it applies on the page.
 				var problems = new List<string>();
-				var (pageRom, _) = DofGameSetup.ResolveRom(game.Settings.String("Rom", DofGameSetup.Auto), game.Identity, null, null, catalog);
+				var (pageRom, _) = DofGameSetup.ResolveRom(game.Settings.String("Rom", ""), game.Identity, null, null, catalog);
 				foreach (var pageRow in pageRom != null ? catalog.Match(pageRom) : Array.Empty<DofRomRow>()) {
 					var device = catalog.Devices.FirstOrDefault(d => d.Number == pageRow.Device);
 					// the files are large: read only for a device the user changed

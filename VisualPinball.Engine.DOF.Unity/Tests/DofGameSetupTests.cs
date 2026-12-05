@@ -65,7 +65,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
-		public void OffersTheTableMappingAsAChoice()
+		public void TellsOfTheTableMappingForAGameWithoutRows()
 		{
 			using (var host = new DofTestHost()) {
 				host.Import(342, "mapped,S1\r\nother,S2");
@@ -73,10 +73,9 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 				var request = new PluginChoiceRequest(new GameIdentity("vpe", "nothing"), new PluginSettingsSnapshot(1), "windows") {
 					Package = new PluginPackageReference(@"C:\Tables\My Mapped Table.vpe", "My Mapped Table"),
 				};
-				var catalog = host.Factory.DiscoverAsync("roms", request, CancellationToken.None).Result;
-				Assert.That(catalog.Choices.Select(c => c.Id), Is.EqualTo(new[] { "auto", "mapped", "other" }));
-				Assert.That(catalog.Choices[0].Description, Does.Contain("no rows for nothing"));
-				Assert.That(catalog.Choices[1].Label, Does.Contain("table mapping"));
+				var catalog = host.Factory.DiscoverAsync("rom", request, CancellationToken.None).Result;
+				Assert.That(catalog.Choices.Select(c => c.Id), Is.EqualTo(new[] { "nothing" }), "the game's own name, not the mapped one");
+				Assert.That(catalog.Choices[0].Description, Does.Contain("Matches no rows").And.Contain("\"My Mapped Table\" to mapped: type that"));
 			}
 		}
 
