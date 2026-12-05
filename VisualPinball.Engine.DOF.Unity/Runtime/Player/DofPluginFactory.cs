@@ -29,7 +29,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner, IPluginOutputDescriber, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -220,11 +220,11 @@ namespace VisualPinball.Engine.DOF.Player
 					Description = "The folder with the directoutputconfig ini files, such as C:\\DirectOutput\\Config." },
 				new PluginField("ConfigToolKey", "API key", SettingKind.Text) { Default = "", Secret = true,
 					Description = "Your cabinet's API key, from the Cabinets page of the DOF Config Tool. It is kept in your settings on this computer and sent to the Config Tool when you download." }),
-			new PluginSettingsGroup("Hardware", "The connected boards DOF knows, found without opening them, and what the configuration wires to their outputs. Testing an output turns it on for a moment, outside a game; All off turns every output off, such as one a game that crashed left on. Where your cabling differs from the configuration, choose what an output drives: the toy it had moves to where the chosen one was. Games and tests use it at once, with every configuration you import.",
+			new PluginSettingsGroup("Hardware", "The connected boards DOF knows, found without opening them, and what the configuration wires to their outputs. Testing an output turns it on for a moment, outside a game; All off turns every output off, such as one a game that crashed left on. Where your cabling differs from the configuration, rewire an output: the toy it had moves to where the chosen one was, with what fires it. Where the configuration has the wrong toy on an output, only name what it drives. Games and tests use it at once, with every configuration you import.",
 				new PluginField("Devices", "Connected boards", SettingKind.Info) { Provider = "devices" },
 				new PluginField("Detect", "Detect again", SettingKind.Action) { Provider = "detect", AttachTo = "Devices" },
 				new PluginField("AllOff", "All off", SettingKind.Action) { Provider = "all-off", AttachTo = "Devices" },
-				new PluginField("ResetWiring", "Reset wiring", SettingKind.Action) { Provider = "reset-wiring", AttachTo = "Devices" },
+				new PluginField("ResetWiring", "Reset outputs", SettingKind.Action) { Provider = "reset-wiring", AttachTo = "Devices" },
 				new PluginField("Outputs", "Outputs", SettingKind.Outputs) { Provider = "outputs", FullWidth = true }),
 			new PluginSettingsGroup("Serial ports", "Changes the port of a controller in your cabinet file, for when the board got another port on this computer.",
 				new PluginField("SerialControllers", "Serial controllers", SettingKind.Info) { Provider = "serial-ports" },
@@ -435,8 +435,8 @@ namespace VisualPinball.Engine.DOF.Player
 			if (Store.Active == null) {
 				unavailable.Add("AllOff");
 			}
-			// nothing to reset while no output is moved
-			var hidden = Wiring.IsEmpty ? new[] { "ResetWiring" } : Array.Empty<string>();
+			// nothing to reset while no output is moved or named
+			var hidden = Wiring.IsEmpty && (ReadPortNames(Store.Root)?.IsEmpty ?? false) ? new[] { "ResetWiring" } : Array.Empty<string>();
 			IReadOnlyList<DofDetectedDevice> devices;
 			DateTime when;
 			try {
@@ -748,6 +748,7 @@ namespace VisualPinball.Engine.DOF.Player
 			var detected = DetectedBoards(catalog);
 			var wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
 			var names = ReadNames(store.Root) ?? DofToyNames.None;
+			var described = ReadPortNames(store.Root) ?? DofPortNames.None;
 			var triggers = ReadTriggers(store.Root) ?? DofGameTriggers.None;
 			var boards = new List<PluginOutputBoard>();
 			foreach (var row in rows) {
@@ -762,7 +763,8 @@ namespace VisualPinball.Engine.DOF.Player
 					Logger.Warn(e, "[DOF] The row of " + row.Rom + " could not be read from " + device.FileName + ".");
 					ini = null;
 				}
-				var board = Board(device, detected, Reach(catalog, detected, device.Number), wiring, names);
+				// the names the user gave the outputs, not the RGB toys: the rows still have a column for each port of one
+				var board = Board(device, detected, Reach(catalog, detected, device.Number), wiring, names, described, false);
 				var rgb = DofGameConfig.RgbStarts(device, names);
 				foreach (var setting in ini?.ResolvedSettings ?? Enumerable.Empty<string>()) {
 					configured.UnionWith(DofTriggerSyntax.Parse(setting).Rules.SelectMany(r => r.Sources));
@@ -941,6 +943,8 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 			}
 			var header = port <= entry.Ports.Count ? entry.Ports[port - 1]?.Trim() ?? "" : "";
+			// what the user says is on the port, where the configuration says otherwise
+			header = (ReadPortNames(store.Root) ?? DofPortNames.None).Of(device, port)?.Name ?? header;
 			var name = header.Length > 0 ? header : names.NameOf(device, port) ?? "";
 			var toy = name.Length > 0 ? name : $"port {port} of device {device}";
 			lock (WiringFileLock) {
@@ -990,7 +994,8 @@ namespace VisualPinball.Engine.DOF.Player
 			var detected = DetectedBoards(catalog);
 			var wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
 			var names = ReadNames(store.Root) ?? DofToyNames.None;
-			var boards = catalog.Devices.Select(device => Board(device, detected, Reach(catalog, detected, device.Number), wiring, names)).ToList();
+			var described = ReadPortNames(store.Root) ?? DofPortNames.None;
+			var boards = catalog.Devices.Select(device => Board(device, detected, Reach(catalog, detected, device.Number), wiring, names, described)).ToList();
 			return new PluginOutputMap(boards, "The configuration has no ini files, so it assigns nothing to the outputs.", leases == null ? NoTestsYet : "");
 		}
 
@@ -1046,11 +1051,13 @@ namespace VisualPinball.Engine.DOF.Player
 		/// has its number as a negative port.
 		/// </param>
 		/// <param name="names">The toys the user added, on ports past the configuration's.</param>
+		/// <param name="described">What the user says the ports drive, where the configuration says otherwise.</param>
+		/// <param name="shapes">Whether an RGB toy the user says is on a port takes the next two as well (see <see cref="DevicePorts"/>).</param>
 		internal static PluginOutputBoard Board(DofCatalogDevice device, IReadOnlyList<DofDetectedDevice> detected, int mapped = 0, DofOutputWiring wiring = null,
-			DofToyNames names = null)
+			DofToyNames names = null, DofPortNames described = null, bool shapes = true)
 		{
 			wiring ??= DofOutputWiring.None;
-			var ports = new DevicePorts(device, mapped, wiring, names);
+			var ports = new DevicePorts(device, mapped, wiring, names, described, shapes);
 			var outputs = new List<PluginOutput>(ports.Outputs);
 			for (var number = 1; number <= ports.Outputs; number++) {
 				var port = wiring.PortOn(device.Number, number);
@@ -1060,9 +1067,11 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 				var (name, channel) = ports.At(port);
 				var toy = ports.ToyOf(port);
+				// a toy the user added is on no output of the configuration's
+				var moved = port == number || ports.Added(port) ? "" : $"Moved from {port}";
+				var was = ports.Was(port);
 				outputs.Add(new PluginOutput(DofPortTest.Id(device.Number, port), number, name, channel) {
-					// a toy the user added is on no output of the configuration's
-					Note = port == number || ports.Added(port) ? "" : $"Moved from {port}",
+					Note = was == null ? moved : moved.Length > 0 ? $"{moved} · {was}" : was,
 					// none for a device the board lists no toys for
 					Toy = toy > 0 && device.Number <= DofOutputWiring.MaxDevice ? ToyId(toy) : "",
 				});
@@ -1101,21 +1110,39 @@ namespace VisualPinball.Engine.DOF.Player
 			private readonly int _device;
 			private readonly int _portCount;
 			private readonly DofToyNames _names;
-			// what the configuration puts on each port, from port 1: the header's name and the colour of an RGB toy's port
+			private readonly IReadOnlyList<string> _headers;
+			// where the configuration's rows start an RGB toy
+			private readonly HashSet<int> _rgb;
+			// what is on each port, from port 1: the header's name, or the user's, and the colour of an RGB toy's port
 			private readonly List<(string Name, PluginOutputChannel Channel)> _ports;
+			// the first ports of the toys the user named otherwise than the configuration does
+			private readonly HashSet<int> _described = new HashSet<int>();
 
-			internal DevicePorts(DofCatalogDevice device, int mapped, DofOutputWiring wiring, DofToyNames names)
+			/// <param name="described">What the user says the ports drive, where the configuration says otherwise.</param>
+			/// <param name="shapes">
+			/// Whether an RGB toy the user says is on a port and the next two takes them, as the outputs show it; not as the game's
+			/// rows have them, which still have a column for each.
+			/// </param>
+			internal DevicePorts(DofCatalogDevice device, int mapped, DofOutputWiring wiring, DofToyNames names, DofPortNames described = null, bool shapes = true)
 			{
 				_device = device.Number;
 				_portCount = device.PortCount;
 				_names = names ?? DofToyNames.None;
+				_headers = device.Ports;
+				described ??= DofPortNames.None;
 				var count = System.Math.Max(device.Number >= 1 && device.Number <= 16 ? System.Math.Max(device.PortCount, LedWizOutputs) : device.PortCount, mapped);
 				count = System.Math.Max(count, wiring.Extent(device.Number));
-				var rgb = new HashSet<int>(device.RgbPorts);
+				_rgb = new HashSet<int>(device.RgbPorts);
 				_ports = new List<(string, PluginOutputChannel)>(count);
 				for (var port = 1; port <= count; port++) {
-					var name = port <= device.Ports.Count ? device.Ports[port - 1]?.Trim() ?? "" : "";
-					if (rgb.Contains(port) && port + 2 <= count) {
+					var said = described.Of(device.Number, port);
+					var name = said?.Name ?? HeaderOf(port);
+					// an RGB toy the user says is here doesn't take a port the configuration starts one on
+					var rgb = _rgb.Contains(port) || shapes && said?.Rgb == true && !_rgb.Contains(port + 1) && !_rgb.Contains(port + 2);
+					if (said != null) {
+						_described.Add(port);
+					}
+					if (rgb && port + 2 <= count) {
 						_ports.Add((name, PluginOutputChannel.Red));
 						_ports.Add((name, PluginOutputChannel.Green));
 						_ports.Add((name, PluginOutputChannel.Blue));
@@ -1124,6 +1151,29 @@ namespace VisualPinball.Engine.DOF.Player
 						_ports.Add((name, PluginOutputChannel.None));
 					}
 				}
+			}
+
+			/// <summary>What the configuration's header names on a port; empty for none.</summary>
+			internal string HeaderOf(int port) => port >= 1 && port <= _headers.Count ? _headers[port - 1]?.Trim() ?? "" : "";
+
+			/// <summary>Whether the configuration's rows start an RGB toy on a port.</summary>
+			internal bool ConfiguredRgb(int port) => _rgb.Contains(port);
+
+			/// <summary>
+			/// What the configuration has on the first port of a toy the user named otherwise, said for its output; null for one
+			/// the user didn't name.
+			/// </summary>
+			internal string Was(int port)
+			{
+				if (!_described.Contains(port) || port < 1 || port > _ports.Count) {
+					return null;
+				}
+				var header = HeaderOf(port);
+				var (name, channel) = _ports[port - 1];
+				if (!string.Equals(name, header, StringComparison.Ordinal)) {
+					return header.Length > 0 ? $"Was {header}" : _rgb.Contains(port) ? "Was an RGB toy" : "Was nothing";
+				}
+				return channel == PluginOutputChannel.Red && !_rgb.Contains(port) ? "Was one output" : null;
 			}
 
 			/// <summary>How many outputs the board shows.</summary>
@@ -1327,6 +1377,10 @@ namespace VisualPinball.Engine.DOF.Player
 			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.")
 				: ChangeOutput(output, cancellation, (ports, wiring, names, device, number) => Shape(ports, wiring, names, device, number, rgb)), cancellation);
 
+		public Task<PluginActionResult> DescribeOutputAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
+			=> Task.Run(() => provider != "outputs" ? new PluginActionResult(false, "Unknown DOF outputs.")
+				: ChangeOutput(output, cancellation, (ports, wiring, names, described, device, number) => Describe(ports, wiring, names, described, device, number, name, rgb)), cancellation);
+
 		/// <summary>
 		/// Changes what an output of a device drives, by where it shows, as <paramref name="change"/> works it out from the
 		/// ports, the wiring and the user's toys; and saves the wiring and toys it returns, the toys first, so a toy is never
@@ -1334,6 +1388,17 @@ namespace VisualPinball.Engine.DOF.Player
 		/// </summary>
 		private PluginActionResult ChangeOutput(string id, CancellationToken cancellation,
 			Func<DevicePorts, DofOutputWiring, DofToyNames, int, int, (bool Success, string Message, DofOutputWiring Wiring, DofToyNames Names)> change)
+			=> ChangeOutput(id, cancellation, (ports, wiring, names, described, device, number) => {
+				var (success, message, next, nextNames) = change(ports, wiring, names, device, number);
+				return (success, message, next, nextNames, null);
+			});
+
+		/// <summary>
+		/// Changes what an output of a device drives or what the user says it drives, as <paramref name="change"/> works it out;
+		/// saves what it returns, the toys and the names first, so a toy is never on an output without its name.
+		/// </summary>
+		private PluginActionResult ChangeOutput(string id, CancellationToken cancellation,
+			Func<DevicePorts, DofOutputWiring, DofToyNames, DofPortNames, int, int, (bool Success, string Message, DofOutputWiring Wiring, DofToyNames Names, DofPortNames Described)> change)
 		{
 			cancellation.ThrowIfCancellationRequested();
 			if (!DofPortTest.TryParse(id, out var device, out var port)) {
@@ -1354,42 +1419,150 @@ namespace VisualPinball.Engine.DOF.Player
 			lock (WiringFileLock) {
 				var wiring = ReadWiring(store.Root);
 				var names = ReadNames(store.Root);
-				if (wiring == null || names == null) {
+				var described = ReadPortNames(store.Root);
+				if (wiring == null || names == null || described == null) {
 					return new PluginActionResult(false, "The output wiring could not be read, so nothing was changed. Try again.");
 				}
-				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, names);
+				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, names, described);
 				var number = OutputAt(wiring, device, port);
 				if (number < 1 || number > ports.Outputs) {
 					return new PluginActionResult(false, "That output is not on the board any more.");
 				}
-				var (success, message, next, nextNames) = change(ports, wiring, names, device, number);
-				if (!success || next == null && nextNames == null) {
+				var (success, message, next, nextNames, nextDescribed) = change(ports, wiring, names, described, device, number);
+				if (!success || next == null && nextNames == null && nextDescribed == null) {
 					return new PluginActionResult(success, message);
 				}
 				var namesSaved = false;
+				var describedSaved = false;
 				try {
 					if (nextNames != null) {
 						nextNames.Save(store.Root);
 						namesSaved = true;
 					}
+					if (nextDescribed != null) {
+						nextDescribed.Save(store.Root);
+						describedSaved = true;
+					}
 					next?.Save(store.Root);
 				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentOutOfRangeException) {
 					Logger.Warn(e, "[DOF] Saving the output wiring failed.");
-					if (namesSaved) {
-						// a toy on no output would be left behind, and its name taken
-						try {
+					// a toy on no output would be left behind, and its name taken; names of a change that didn't happen
+					try {
+						if (namesSaved) {
 							names.Save(store.Root);
-						} catch (Exception again) when (again is IOException || again is UnauthorizedAccessException) {
-							Logger.Warn(again, "[DOF] Putting the toys back failed.");
 						}
+						if (describedSaved) {
+							described.Save(store.Root);
+						}
+					} catch (Exception again) when (again is IOException || again is UnauthorizedAccessException) {
+						Logger.Warn(again, "[DOF] Putting the toys back failed.");
 					}
 					return new PluginActionResult(false, "Not changed: " + e.Message);
 				} finally {
 					ForgetWiring();
 				}
 				Logger.Info($"[DOF] Output {number} of device {device}: {message}");
-				return new PluginActionResult(true, $"{message} {WhenItApplies()}");
+				// names alone change nothing a game drives
+				return new PluginActionResult(true, next == null && nextNames == null ? message : $"{message} {WhenItApplies()}");
 			}
+		}
+
+		/// <summary>
+		/// Output <paramref name="number"/> drives a toy of the name the user typed, an RGB toy on it and the next two, or no toy
+		/// for an empty name; for when the configuration has the wrong toy on it. Only names it: the port that drives the output
+		/// and what fires it stay. A toy the user added is renamed, and made an RGB toy or not.
+		/// </summary>
+		private static (bool, string, DofOutputWiring, DofToyNames, DofPortNames) Describe(DevicePorts ports, DofOutputWiring wiring, DofToyNames names,
+			DofPortNames described, int device, int number, string name, bool rgb)
+		{
+			var port = wiring.PortOn(device, number);
+			if (port == DofOutputWiring.Nothing) {
+				return (false, $"Nothing drives output {number}, so it has no toy to name. Turn on Rewire to give it one.", null, null, null);
+			}
+			var clean = DofToyNames.Clean(name);
+			rgb &= clean.Length > 0;
+			var (current, channel) = ports.At(port);
+			var start = ports.ToyOf(port);
+			if (channel == PluginOutputChannel.Green || channel == PluginOutputChannel.Blue) {
+				var red = wiring.OutputOf(device, start);
+				var on = red == DofOutputWiring.Nothing ? "its red output" : $"output {red}, its red";
+				return (false, $"Output {number} is the {(channel == PluginOutputChannel.Green ? "green" : "blue")} of {Toy(current)}: name the toy on {on}.", null, null, null);
+			}
+			var isRgb = channel == PluginOutputChannel.Red;
+			if (ports.Added(port)) {
+				if (clean.Length == 0) {
+					return (false, $"{Capital(current)} is a toy you added: turn on Rewire and choose Nothing to take it off the output.", null, null, null);
+				}
+				var same = ports.Toys.FirstOrDefault(t => t.Port != port && string.Equals(t.Name, clean, StringComparison.OrdinalIgnoreCase));
+				if (same.Port > 0) {
+					return (false, $"This board has {same.Name} already.", null, null, null);
+				}
+				if (clean == current && isRgb == rgb) {
+					return (true, $"Output {number} is {clean} already.", null, null, null);
+				}
+				DofOutputWiring shapedWiring = null;
+				var shapedNames = names;
+				var shapedText = "";
+				if (isRgb != rgb) {
+					var (shaped, text, nextWiring, nextNames) = Shape(ports, wiring, names, device, number, rgb);
+					if (!shaped) {
+						return (false, text, null, null, null);
+					}
+					shapedWiring = nextWiring;
+					shapedNames = nextNames ?? names;
+					shapedText = " " + text;
+				}
+				var renamed = clean == current ? "" : $"{Capital(current)} is called {clean} now.";
+				return (true, (renamed + shapedText).Trim(), shapedWiring, shapedNames.With(device, port, clean, rgb), null);
+			}
+			if (port > ports.PortCount) {
+				return (false, $"No configuration fires what output {number} drives, so there is nothing to name. Turn on Rewire to give it a toy.", null, null, null);
+			}
+			var configured = ports.ConfiguredRgb(port);
+			var header = ports.HeaderOf(port);
+			// the configuration's RGB toy its header doesn't name, as the toys list it, or no name for it: as the configuration has it
+			if (configured && header.Length == 0 && (clean.Length == 0 || clean == UnnamedRgbToy(port))) {
+				clean = "";
+				rgb = true;
+			}
+			if (configured && !rgb) {
+				return (false, clean.Length == 0 ? "The configuration's rows have an RGB toy here, so it stays one: give it a name."
+					: "The configuration's rows have an RGB toy here, so it stays one: name it with RGB on.", null, null, null);
+			}
+			// the toys of one output the configuration has on the next two, which the RGB toy takes
+			var taken = new List<string>();
+			if (rgb && !configured) {
+				if (number + 2 > ports.Outputs) {
+					return (false, $"An RGB toy takes three outputs in a row, and the board ends at {ports.Outputs}.", null, null, null);
+				}
+				for (var i = 1; i <= 2; i++) {
+					var other = wiring.PortOn(device, number + i);
+					if (other != port + i) {
+						var has = other == DofOutputWiring.Nothing ? "drives nothing" : $"has what the configuration puts on output {other}";
+						return (false, $"An RGB toy here takes the outputs after it as they are, and output {number + i} {has}. Turn on Rewire to move the toy here.", null, null, null);
+					}
+					var toy = ports.ToyOf(port + i);
+					if (ports.At(port + i).Channel != PluginOutputChannel.None && toy != port) {
+						return (false, $"That would split {Toy(ports.At(toy).Name)}: its red, green and blue stay together.", null, null, null);
+					}
+					if (toy == port + i && ports.At(toy).Name.Length > 0) {
+						taken.Add(ports.At(toy).Name);
+					}
+				}
+			}
+			if (clean == current && isRgb == rgb) {
+				return (true, clean.Length == 0 ? $"Output {number} has no toy already." : $"Output {number} is {clean} already.", null, null, null);
+			}
+			// what the configuration says is nothing to keep
+			var next = clean == header && rgb == configured ? described.Without(device, port) : described.With(device, port, clean, rgb);
+			if (rgb) {
+				next = next.Without(device, port + 1).Without(device, port + 2);
+			}
+			var message = clean.Length == 0 && rgb ? $"Outputs {number} to {number + 2} are the configuration's RGB toy again."
+				: clean.Length == 0 ? $"Output {number} has no toy now."
+				: rgb ? $"Outputs {number} to {number + 2} are {clean} now, an RGB toy{(taken.Count == 0 ? "" : $", in place of {string.Join(" and ", taken)}")}."
+				: $"Output {number} is {clean} now.";
+			return (true, $"{message} What drives and fires {(rgb ? "them" : "it")} stays as it is.", null, null, next);
 		}
 
 		// Output `number` drives nothing: the toy on it is on no output then, all three outputs of an RGB toy.
@@ -1545,6 +1718,22 @@ namespace VisualPinball.Engine.DOF.Player
 				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
 					if (attempt == 3) {
 						Logger.Warn(e, "[DOF] The toys you added could not be read.");
+						return null;
+					}
+					Thread.Sleep(20);
+				}
+			}
+		}
+
+		/// <summary>What the user says the ports drive, of a folder, or null when its file can't be read, after a few tries.</summary>
+		internal static DofPortNames ReadPortNames(string root)
+		{
+			for (var attempt = 1; ; attempt++) {
+				try {
+					return DofPortNames.Load(root);
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					if (attempt == 3) {
+						Logger.Warn(e, "[DOF] The names you gave the outputs could not be read.");
 						return null;
 					}
 					Thread.Sleep(20);
@@ -1814,7 +2003,8 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, "The configuration has no device " + device + ".");
 				}
 				wiring = ReadWiring(store.Root) ?? DofOutputWiring.None;
-				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, ReadNames(store.Root) ?? DofToyNames.None);
+				var ports = new DevicePorts(entry, Reach(catalog, DetectedBoards(catalog), device), wiring, ReadNames(store.Root) ?? DofToyNames.None,
+					ReadPortNames(store.Root) ?? DofPortNames.None);
 				toy = ports.PortsOf(port);
 			}
 			if (toy.Count != 3) {
@@ -1848,28 +2038,40 @@ namespace VisualPinball.Engine.DOF.Player
 		private PluginActionResult ResetWiring(PluginChoiceRequest request)
 		{
 			var root = Store.Root;
-			if (!request.Confirmed && !(ReadWiring(root)?.IsEmpty ?? false)) {
-				return PluginActionResult.Ask(new PluginConfirmation("Reset the wiring?",
-					"Every output gets what the configuration puts on it again: the toys you moved go back, on every board. This can't be undone.", "Reset"));
+			if (!request.Confirmed && !((ReadWiring(root)?.IsEmpty ?? false) && (ReadPortNames(root)?.IsEmpty ?? false))) {
+				return PluginActionResult.Ask(new PluginConfirmation("Reset the outputs?",
+					"Every output gets what the configuration puts on it again: the toys you moved go back, and the names you gave outputs go, on every board. This can't be undone.", "Reset"));
 			}
 			lock (WiringFileLock) {
 				var wiring = ReadWiring(root);
-				if (wiring == null) {
+				var described = ReadPortNames(root);
+				if (wiring == null || described == null) {
 					return new PluginActionResult(false, "The output wiring could not be read, so nothing was changed. Try again.");
 				}
-				if (wiring.IsEmpty) {
-					return new PluginActionResult(false, "No output is moved.");
+				if (wiring.IsEmpty && described.IsEmpty) {
+					return new PluginActionResult(false, "No output is moved or named.");
 				}
+				var wiringReset = false;
 				try {
 					DofOutputWiring.None.Save(root);
+					wiringReset = true;
+					DofPortNames.None.Save(root);
 				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
 					Logger.Warn(e, "[DOF] Removing the output wiring failed.");
+					// all or nothing: the wiring back, should the names stay
+					if (wiringReset) {
+						try {
+							wiring.Save(root);
+						} catch (Exception again) when (again is IOException || again is UnauthorizedAccessException) {
+							Logger.Warn(again, "[DOF] Putting the output wiring back failed.");
+						}
+					}
 					return new PluginActionResult(false, "Not reset: " + e.Message);
 				} finally {
 					ForgetWiring();
 				}
 			}
-			Logger.Info("[DOF] The output wiring was reset.");
+			Logger.Info("[DOF] The output wiring and names were reset.");
 			return new PluginActionResult(true, "Every output has what the configuration puts on it again. " + WhenItApplies());
 		}
 
@@ -1880,10 +2082,10 @@ namespace VisualPinball.Engine.DOF.Player
 		private const string SnapshotHeader = "dof-outputs 1";
 
 		/// <summary>
-		/// The files a field's panel changes: the wiring and the toys the user added for the outputs, what fires them for the
+		/// The files a field's panel changes: the wiring, the toys the user added and the names given for the outputs, what fires them for the
 		/// game's; wiring before toys, so a toy put back on an output never goes without its name for long.
 		/// </summary>
-		private static string[] SnapshotFiles(string provider) => provider == "outputs" ? new[] { DofOutputWiring.FileName, DofToyNames.FileName }
+		private static string[] SnapshotFiles(string provider) => provider == "outputs" ? new[] { DofOutputWiring.FileName, DofToyNames.FileName, DofPortNames.FileName }
 			: provider == GameOutputsProvider ? new[] { DofGameTriggers.FileName }
 			: null;
 

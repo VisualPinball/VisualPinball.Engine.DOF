@@ -147,6 +147,30 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void KeepsWhatTheUserSaysThePortsDrive()
+		{
+			var names = DofPortNames.None.With(1, 5, "  Shaker\n ", false).With(1, 8, "Lamp", true).With(2, 3, "", true);
+			Assert.That(names.Of(1, 5), Is.EqualTo(("Shaker", false)), "on one line, without the spaces around it");
+			Assert.That(names.Of(2, 3), Is.EqualTo(("", false)), "no toy is no RGB toy");
+			Assert.That(names.Of(1, 6), Is.Null);
+			names.Save(_root);
+			Assert.That(File.ReadAllText(Path.Combine(_root, DofPortNames.FileName)), Is.EqualTo("1:5=Shaker\n1:8:rgb=Lamp\n2:3=\n"));
+			var loaded = DofPortNames.Load(_root);
+			Assert.That(loaded.Of(1, 5), Is.EqualTo(("Shaker", false)));
+			Assert.That(loaded.Of(1, 8), Is.EqualTo(("Lamp", true)));
+			Assert.That(loaded.Of(2, 3), Is.EqualTo(("", false)));
+			Assert.That(loaded.PortsOf(1), Is.EqualTo(new[] { 5, 8 }));
+			// lines that name no port are left out, and a later line of a port replaces an earlier one
+			File.AppendAllText(Path.Combine(_root, DofPortNames.FileName), "x:1=A\n1=B\n1:0=C\n1:2:red=D\n1:5=Gear\n");
+			loaded = DofPortNames.Load(_root);
+			Assert.That(loaded.PortsOf(1), Is.EqualTo(new[] { 5, 8 }));
+			Assert.That(loaded.Of(1, 5), Is.EqualTo(("Gear", false)));
+			loaded.Without(1, 5).Without(1, 8).Without(2, 3).Save(_root);
+			Assert.That(File.Exists(Path.Combine(_root, DofPortNames.FileName)), Is.False, "no file without a name");
+			Assert.That(DofPortNames.Load(_root).IsEmpty, Is.True);
+		}
+
+		[Test]
 		public void KeepsTheToysTheUserNamed()
 		{
 			var names = DofToyNames.None.With(1, 40, "  Gear\nmotor ").With(2, 33, "Fan");
