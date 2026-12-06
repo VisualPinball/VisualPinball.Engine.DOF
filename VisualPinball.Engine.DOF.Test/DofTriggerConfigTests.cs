@@ -60,6 +60,16 @@ namespace VisualPinball.Engine.DOF.Test
 				File.WriteAllText(path, "[Colors DOF]\r\n# none\r\n[Colors LedWiz]\r\nRed=#00FF00FF\r\n[Config DOF]\r\nafm,S1\r\n");
 				ini = DofIniFile.Load(path);
 				Assert.That((ini.HasColorSection, ini.Colors.Count), Is.EqualTo((false, 0)), "an empty [Colors DOF] is the one libdof reads, and it skips the file");
+				File.WriteAllText(path, "[Colors LedWiz]\r\nRed=#00FF00FF\r\n[colors dof]\r\n[Config DOF]\r\nafm,S1\r\n");
+				ini = DofIniFile.Load(path);
+				Assert.That((ini.HasColorSection, ini.Colors.Count), Is.EqualTo((true, 1)), "libdof finds sections by their exact header");
+				Assert.That(ini.HasConfigRows, Is.True);
+				File.WriteAllText(path, "[Colors DOF]\r\nRed=#FF0000FF\r\n[Config DOF]\r\n# none\r\n[Config outs]\r\nafm,S1\r\n");
+				ini = DofIniFile.Load(path);
+				Assert.That((ini.HasConfigRows, ini.Roms.Count), Is.EqualTo((false, 1)), "an empty [Config DOF] is the one libdof reads, and it skips the file");
+				File.WriteAllText(path, "[Colors DOF]\r\nRed=#FF0000FF\r\n[config dof]\r\nafm,S1\r\n");
+				ini = DofIniFile.Load(path);
+				Assert.That(ini.HasConfigRows, Is.False, "nor a section in other case");
 			} finally {
 				Directory.Delete(root, true);
 			}

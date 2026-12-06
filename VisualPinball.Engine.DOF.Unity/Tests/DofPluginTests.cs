@@ -1479,6 +1479,12 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.SettingOfToy(row, 1, 3, true), Is.EqualTo("S1"), "the first column's, the other two empty");
 			Assert.That(DofPluginFactory.SettingOfToy(row, 1, 1, true), Is.EqualTo("S1"));
 			Assert.That(DofPluginFactory.SettingOfToy(row, 2, 3, true), Is.Null, "more than one setting");
+			// saved unchanged, it is fitted to the RGB toy, and still the configuration's
+			var fitted = DofIniRow.Fit("S1", true, out _);
+			Assert.That(fitted, Is.Not.EqualTo("S1"), "fitting adds the colour");
+			Assert.That(DofPluginFactory.SameAsConfigured(fitted, row, 1, 3), Is.True);
+			Assert.That(DofPluginFactory.SameAsConfigured(DofIniRow.Fit("S2", true, out _), row, 1, 3), Is.False);
+			Assert.That(DofPluginFactory.SameAsConfigured("S1", row, 1, 1), Is.True, "one output as before");
 		}
 
 		[Test]

@@ -976,8 +976,7 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, unfit);
 				}
 				// what the configuration says is no change, also with its variables replaced
-				if (string.Equals(setting, SettingOfToy(ini, port, width, false), StringComparison.Ordinal)
-					|| string.Equals(setting, SettingOfToy(ini, port, width, true), StringComparison.Ordinal)) {
+				if (SameAsConfigured(setting, ini, port, width)) {
 					setting = null;
 				} else if (setting.Length > 0) {
 					// kept as the user wrote it, fitted where it is used (DofGameConfig.Change): a colour that only fitting it to an RGB
@@ -2085,6 +2084,17 @@ namespace VisualPinball.Engine.DOF.Player
 		/// than one setting. A strip the catalog made a toy of three outputs keeps a setting on its first column, with nothing on the
 		/// other two, as the configuration may have it for a toy of one output there.
 		/// </summary>
+		/// <summary>
+		/// Whether a trigger, fitted to the toy, is what the configuration sets on it, as written or with its variables replaced, and
+		/// fitted the same way: a setting on an RGB toy's first column alone is shown without the colour fitting adds.
+		/// </summary>
+		internal static bool SameAsConfigured(string fitted, DofIniRow row, int port, int width)
+		{
+			bool Same(string configured) => configured != null && (string.Equals(fitted, configured, StringComparison.Ordinal)
+				|| width == 3 && string.Equals(fitted, DofIniRow.Fit(configured, true, out _), StringComparison.Ordinal));
+			return Same(SettingOfToy(row, port, width, false)) || Same(SettingOfToy(row, port, width, true));
+		}
+
 		internal static string SettingOfToy(DofIniRow row, int port, int width, bool resolved)
 		{
 			string Of(int p, int w) => resolved ? row.ResolvedSettingOf(p, w) : row.SettingOf(p, w);
