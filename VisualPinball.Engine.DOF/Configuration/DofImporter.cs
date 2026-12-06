@@ -176,7 +176,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 					report.Error($"The download from {downloadedFrom} has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini) to import.");
 					return report;
 				}
-				var active = _store.Active;
+				// held until Write copied them: an import published meanwhile must not prune the revision the merge keeps files of
+				using var lease = _store.AcquireForReading();
+				var active = lease?.Revision;
 				var config = Merge(imported, mode == DofImportMode.Merge ? active : null, active != null, report);
 				if (report.HasErrors) {
 					return report;
@@ -201,7 +203,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					report.Error(Stopped);
 					return report;
 				}
-				Write(config, report, replaced, report.Entries.Count, cancellation: cancellation);
+				Write(config, report, replaced, report.Entries.Count, cancellation: cancellation, retained: lease);
 				return report;
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is DofException) {
 				report.Error($"Reading the import failed: {e.Message}");
@@ -1272,7 +1274,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		/// <param name="replaced">A warning that only holds once the revision is active, see <see cref="Replaced"/>.</param>
 		/// <param name="replacedAt">Where in the report it goes.</param>
-		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0, CancellationToken cancellation = default)
+		/// <param name="retained">
+		/// The lease on the revision the configuration keeps files of, released once they are copied: the revision this one
+		/// replaces is pruned once it is published.
+		/// </param>
+		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0, CancellationToken cancellation = default,
+			IDisposable retained = null)
 		{
 			var revision = _store.CreateRevision();
 			var published = false;
@@ -1316,6 +1323,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					Directory.CreateDirectory(source);
 					File.Copy(config.GlobalConfig.Path, Path.Combine(source, DofGlobalConfig.FileName));
 				}
+				retained?.Dispose();
 				XDocument global;
 				try {
 					global = DofGlobalConfig.Build(config.GlobalConfig?.Xml, revision.ConfigDir, revision.TablesDir, cabinetName, shapesName);

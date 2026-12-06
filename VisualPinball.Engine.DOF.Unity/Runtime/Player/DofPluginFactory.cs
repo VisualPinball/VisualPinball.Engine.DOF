@@ -2169,7 +2169,7 @@ namespace VisualPinball.Engine.DOF.Player
 			=> Task.Run(() => SnapshotOutputs(provider, cancellation), cancellation);
 
 		public Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation)
-			=> Task.Run(() => RestoreOutputs(provider, snapshot, cancellation), cancellation);
+			=> Task.Run(() => RestoreOutputs(provider, snapshot, request, cancellation), cancellation);
 
 		/// <summary>The field's files as they are, each as its bytes or as missing, under the provider's name.</summary>
 		private string SnapshotOutputs(string provider, CancellationToken cancellation)
@@ -2188,7 +2188,7 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>Puts the field's files back as the snapshot has them: the ones that changed, all of them or none.</summary>
-		private PluginActionResult RestoreOutputs(string provider, string snapshot, CancellationToken cancellation)
+		private PluginActionResult RestoreOutputs(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation)
 		{
 			cancellation.ThrowIfCancellationRequested();
 			var files = SnapshotFiles(provider);
@@ -2203,8 +2203,21 @@ namespace VisualPinball.Engine.DOF.Player
 			if (kept == null) {
 				return new PluginActionResult(false, "What the outputs were is not known, so nothing was put back.");
 			}
+			// A game's triggers share their file with the other games': only the game's rows go back, and what was saved for
+			// another game meanwhile stays.
+			IReadOnlyList<string> rows = null;
+			if (provider == GameOutputsProvider) {
+				using var lease = Store.AcquireForReading();
+				rows = lease?.Revision == null ? Array.Empty<string>()
+					: GameRows(request, CatalogOf(lease.Revision)).Rows.Select(row => row.Rom).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+			}
 			lock (WiringFileLock) {
 				cancellation.ThrowIfCancellationRequested();
+				if (rows != null) {
+					var then = DofGameTriggers.Parse(kept[DofGameTriggers.FileName] == null ? null : Encoding.UTF8.GetString(kept[DofGameTriggers.FileName]));
+					var merged = DofGameTriggers.Load(root).WithRowsOf(then, rows);
+					kept[DofGameTriggers.FileName] = merged.IsEmpty ? null : new UTF8Encoding(false).GetBytes(merged.Text);
+				}
 				// what changed, each file written next to its place first: a folder that can't take them changes nothing
 				var changed = new List<(string Path, byte[] Now, byte[] Before)>();
 				try {

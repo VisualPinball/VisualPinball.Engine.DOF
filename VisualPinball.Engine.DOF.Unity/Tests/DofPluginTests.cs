@@ -784,6 +784,16 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:1").Trigger, Is.EqualTo("S1"));
 			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofGameTriggers.FileName)), Is.False);
 			Assert.That(Shown(), Is.EqualTo(before), "the outputs stay as they are");
+
+			// another game's trigger saved meanwhile stays: the file is the games', the snapshot this one's
+			triggers = host.Factory.SnapshotOutputsAsync(DofPluginFactory.GameOutputsProvider, GameRequest(), CancellationToken.None).Result;
+			Assert.That(SetTrigger(host, "1:1", "S28").Success, Is.True);
+			DofGameTriggers.Load(host.Factory.Store.Root).With("othergame", 369, 2, "S5").Save(host.Factory.Store.Root);
+			restored = host.Factory.RestoreOutputsAsync(DofPluginFactory.GameOutputsProvider, triggers, GameRequest(), CancellationToken.None).Result;
+			Assert.That(restored.Success, Is.True, restored.Message);
+			Assert.That(GameOutputs(host).Boards.Single().Outputs.Single(o => o.Id == "1:1").Trigger, Is.EqualTo("S1"));
+			var kept = DofGameTriggers.Load(host.Factory.Store.Root);
+			Assert.That((kept.SettingOf("othergame", 369, 2), kept.Of("vpetest", 369).Count), Is.EqualTo(("S5", 0)));
 		}
 
 		[Test]
