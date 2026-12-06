@@ -245,7 +245,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					if (string.IsNullOrWhiteSpace(names[port - 1])) names[port - 1] = pair.Value.Name;
 					extent = Math.Max(extent, port + 2);
 				}
-				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, names, ini.Roms, rgbPorts.ToList(), extent, ini.Colors, ini.HasColorSection && ini.Roms.Count > 0));
+				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, names, ini.Roms, rgbPorts.ToList(), extent, ini.Colors, ini.HasColorSection && ini.HasConfigRows));
 				rows.AddRange(ini.Roms.Select(r => new DofRomRow(ini.Device, r)));
 			}
 			// libdof lists the ini files in directory order, which differs between file systems; a stable sort by device

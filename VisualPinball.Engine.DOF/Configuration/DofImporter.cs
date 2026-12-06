@@ -1099,6 +1099,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			foreach (var ini in config.Inis.Values) {
 				if (!ini.Ini.HasColorSection) {
 					report.Warning(DofReportTopic.General, $"{ini.Name} has no colours ([Colors DOF] section), so DOF skips the whole file and device {ini.Ini.Device} stays dark.");
+				} else if (!ini.Ini.HasConfigRows) {
+					report.Warning(DofReportTopic.General, $"{ini.Name} has no rows in its [Config DOF] section (or [Config outs] without one), so DOF skips the whole file and device {ini.Ini.Device} stays dark.");
 				}
 				if (!ini.Ini.HasVersionSection) {
 					report.Warning(DofReportTopic.General, $"{ini.Name} has no [version] section; it may be an old or hand-made file.");

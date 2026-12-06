@@ -56,6 +56,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public bool HasVersionSection { get; private set; }
 		/// <summary>Whether the file has a <c>[Colors DOF]</c> or <c>[Colors LedWiz]</c> section. Without one, DOF skips the whole file.</summary>
 		public bool HasColorSection { get; private set; }
+
+		/// <summary>Whether the config section libdof reads has a line. Without one, DOF skips the whole file.</summary>
+		public bool HasConfigRows { get; private set; }
 		/// <summary>
 		/// The colours its colour sections define, in file order, the first of a name only: <c>Name=#RRGGBB</c>, or
 		/// <c>Name=r,g,b</c> with each from 0 to 48, as libdof reads them (ColorConfig).
@@ -134,11 +137,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var roms = new List<string>();
 			// libdof reads the first [Config DOF] section, or else the first [Config outs] one
 			List<string> configDof = null, configOuts = null, rows = null;
+			// the lines libdof keeps of them, which are more than the rows: it drops only those starting with #
+			List<string> keptDof = null, keptOuts = null, kept = null;
 			IReadOnlyList<string> dofHeader = null, outsHeader = null;
 			var variables = new List<string>();
 			var tableVariables = new List<string>();
 			var colors = new List<DofColor>();
-			// libdof reads the colours of the first [Colors DOF] section, or else of the first [Colors LedWiz] one, even when it is empty
+			// libdof reads the colours of the first [Colors DOF] section, or else of the first [Colors LedWiz] one, even when it is empty;
+			// it finds both by their exact header, as the config sections
 			List<string> colorsDof = null, colorsLedWiz = null, colorLines = null;
 			var unknown = new List<string>();
 			string section = null;
@@ -163,16 +169,19 @@ namespace VisualPinball.Engine.DOF.Configuration
 						expectHeader = Array.Exists(ConfigSections, s => string.Equals(s, line, StringComparison.OrdinalIgnoreCase));
 						configFound |= expectHeader;
 						rows = null;
+						kept = null;
 						colorLines = null;
-						if (string.Equals(line, "[Colors DOF]", StringComparison.OrdinalIgnoreCase) && colorsDof == null) {
+						if (string.Equals(line, "[Colors DOF]", StringComparison.Ordinal) && colorsDof == null) {
 							colorLines = colorsDof = new List<string>();
-						} else if (string.Equals(line, "[Colors LedWiz]", StringComparison.OrdinalIgnoreCase) && colorsLedWiz == null) {
+						} else if (string.Equals(line, "[Colors LedWiz]", StringComparison.Ordinal) && colorsLedWiz == null) {
 							colorLines = colorsLedWiz = new List<string>();
 						}
-						if (string.Equals(line, ConfigSections[0], StringComparison.OrdinalIgnoreCase) && configDof == null) {
+						if (string.Equals(line, ConfigSections[0], StringComparison.Ordinal) && configDof == null) {
 							rows = configDof = new List<string>();
-						} else if (string.Equals(line, ConfigSections[1], StringComparison.OrdinalIgnoreCase) && configOuts == null) {
+							kept = keptDof = new List<string>();
+						} else if (string.Equals(line, ConfigSections[1], StringComparison.Ordinal) && configOuts == null) {
 							rows = configOuts = new List<string>();
+							kept = keptOuts = new List<string>();
 						}
 						continue;
 					}
@@ -209,6 +218,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 					if (!Array.Exists(ConfigSections, s => string.Equals(s, section, StringComparison.OrdinalIgnoreCase))) {
 						continue;
 					}
+					if (line[0] != '#') {
+						kept?.Add(line);
+					}
 					if (line[0] == '#' || line.StartsWith("//", StringComparison.Ordinal)) {
 						if (expectHeader) {
 							// the header of the section the rows are read from, not of a later one libdof ignores
@@ -233,6 +245,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			// DOF skips a file whose colour section has no line, comments not counted
 			var colorData = colorsDof ?? colorsLedWiz;
 			HasColorSection = colorData != null && colorData.Count > 0;
+			HasConfigRows = ((configDof != null ? keptDof : keptOuts)?.Count ?? 0) > 0;
 			foreach (var line in colorData ?? new List<string>()) {
 				if (DofColor.TryParse(line, out var color) && colors.All(c => !string.Equals(c.Name, color.Name, StringComparison.OrdinalIgnoreCase))) {
 					colors.Add(color);

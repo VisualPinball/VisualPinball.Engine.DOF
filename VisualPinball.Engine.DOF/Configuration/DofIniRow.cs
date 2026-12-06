@@ -335,9 +335,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (line.Length > 2 && line[0] == '[' && line[line.Length - 1] == ']') {
 					section = line;
 					rows = null;
-					if (string.Equals(line, "[Config DOF]", StringComparison.OrdinalIgnoreCase) && dof == null) {
+					// by the exact header, as libdof and DofIniFile
+					if (string.Equals(line, "[Config DOF]", StringComparison.Ordinal) && dof == null) {
 						rows = dof = new List<(int, int)>();
-					} else if (string.Equals(line, "[Config outs]", StringComparison.OrdinalIgnoreCase) && outs == null) {
+					} else if (string.Equals(line, "[Config outs]", StringComparison.Ordinal) && outs == null) {
 						rows = outs = new List<(int, int)>();
 					}
 					continue;
