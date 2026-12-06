@@ -1837,7 +1837,9 @@ namespace VisualPinball.Engine.DOF.Player
 			var single = File.Exists(source) && !source.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 			// a format of its own, braces and all
 			var file = Path.GetFileName(source).Replace("{", "{{").Replace("}", "}}");
-			var replacing = AskBeforeReplacing(request, mode == DofImportMode.Replace
+			// one folder from the question to the import, even if the host creates the plugin meanwhile
+			var store = Store;
+			var replacing = AskBeforeReplacing(store, request, mode == DofImportMode.Replace
 				? "Importing the folder replaces the whole configuration imported {0}, your cabinet file and LED strips included."
 				: single && source.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
 					? $"Importing {file} replaces all the ini files of the configuration imported {{0}}: a device it isn't the file of loses its own. Files it doesn't have stay, such as your cabinet file with its LED strips."
@@ -1849,7 +1851,7 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			// the ports go into the import itself
 			var overrides = SerialOverrides(request.Settings);
-			var report = new DofImporter(Store).Import(source, mode, overrides);
+			var report = new DofImporter(store).Import(source, mode, overrides);
 			Logger.Info("[DOF] Import of " + source + ":\n" + report);
 			return Imported(report, overrides, "Imported.");
 		}
@@ -1864,19 +1866,25 @@ namespace VisualPinball.Engine.DOF.Player
 				return new PluginActionResult(false, problem);
 			}
 			// asked before the download: nothing is fetched for an import the user doesn't want
-			var replacing = AskBeforeReplacing(request,
+			var store = Store;
+			var replacing = AskBeforeReplacing(store, request,
 				"The download replaces the ini files of the configuration imported {0}. Files it doesn't have stay, such as your cabinet file with its LED strips.");
 			if (replacing != null) {
 				return replacing.Value;
 			}
+			var agreed = Identity(store, store.Active);
 			byte[] zip;
 			using (var client = new DofConfigToolClient("VisualPinballEngine-DOF/" + Descriptor.Version, ConfigToolHandler?.Invoke())) {
 				// on a worker already (RunActionAsync)
 				zip = client.DownloadAsync(key, cancellation).GetAwaiter().GetResult();
 			}
+			// into what the user agreed to while the download ran: not another folder, nor a configuration imported meanwhile
+			if (!ReferenceEquals(Store, store) || Identity(store, store.Active) != agreed) {
+				return ChangedMeanwhile;
+			}
 			// the ports go into the import itself, as for a zip
 			var overrides = SerialOverrides(settings);
-			var report = new DofImporter(Store).ImportDownload(zip, DofConfigToolClient.Origin, overrides, cancellation);
+			var report = new DofImporter(store).ImportDownload(zip, DofConfigToolClient.Origin, overrides, cancellation);
 			Logger.Info($"[DOF] Import of {zip.Length} bytes from {DofConfigToolClient.Origin}:\n{report}");
 			return Imported(report, overrides, "Downloaded and imported.");
 		}
@@ -1887,18 +1895,31 @@ namespace VisualPinball.Engine.DOF.Player
 		/// </summary>
 		/// <param name="request">The action's request, confirmed or not.</param>
 		/// <param name="what">What the import replaces, with {0} for when the configuration was imported.</param>
-		private PluginActionResult? AskBeforeReplacing(PluginChoiceRequest request, string what)
+		private PluginActionResult? AskBeforeReplacing(DofConfigStore store, PluginChoiceRequest request, string what)
 		{
+			var active = store.Active;
 			if (request.Confirmed) {
-				return null;
+				// the one the user agreed to replace, in the folder it was in
+				var asked = Interlocked.Exchange(ref _replaceAsked, null);
+				return asked == null || asked == Identity(store, active) ? (PluginActionResult?)null : ChangedMeanwhile;
 			}
-			var active = Store.Active;
 			if (active == null) {
 				return null;
 			}
+			Volatile.Write(ref _replaceAsked, Identity(store, active));
 			return PluginActionResult.Ask(new PluginConfirmation("Replace your DOF configuration?",
 				string.Format(CultureInfo.InvariantCulture, what, When(active)) + " This can't be undone.", "Replace"));
 		}
+
+		// The folder and configuration the last Replace question was about: the user agreed to replace that one, not one in
+		// another folder (Create can move the store) or one imported meanwhile.
+		private string _replaceAsked;
+
+		// what an import goes into: the store's folder and its configuration then, none for an empty folder
+		private static string Identity(DofConfigStore store, DofRevision active) => store.Root + "\n" + active?.Id;
+
+		private static readonly PluginActionResult ChangedMeanwhile =
+			new PluginActionResult(false, "The configuration changed meanwhile, so nothing was imported. Look at it again, then import.");
 
 		// The configuration the last Clear question was about: the user agreed to clear that one, not one imported meanwhile, such
 		// as by another player using the same folder.
