@@ -136,6 +136,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(outputs.Select(o => o.Configured), Is.EqualTo(new[] { true, false, true, true, true }));
 			Assert.That(outputs.Select(o => o.Present), Is.EqualTo(new[] { true, true, false, true, true }),
 				"missing where the game lists others of the kind: not a switch or event it lists none of, which the table may fire itself");
+			Assert.That(outputs.Select(o => o.Listed), Is.EqualTo(new[] { true, true, false, false, false }), "the game's, not those only the configuration uses");
 			Assert.That(outputs.Select(o => o.Kind).Skip(2), Is.EqualTo(new[] { PluginGameOutputKind.Lamp, PluginGameOutputKind.Switch, PluginGameOutputKind.Other }));
 			Assert.That(DofPluginFactory.WithConfigured(System.Array.Empty<PluginGameOutput>(), new[] { "S1" }).Single().Present, Is.True,
 				"a game that lists nothing may have it");

@@ -752,7 +752,9 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			foreach (var trigger in used.Where(t => t.Length > 1 && t[0] != '$').OrderBy(t => "SLGWE".IndexOf(char.ToUpperInvariant(t[0])))
 				.ThenBy(t => t.Length).ThenBy(t => t, StringComparer.Ordinal)) {
-				result.Add(new PluginGameOutput(trigger.ToUpperInvariant(), "") { Kind = KindOf(trigger), Configured = true, Present = !listed.Contains(char.ToUpperInvariant(trigger[0])) });
+				result.Add(new PluginGameOutput(trigger.ToUpperInvariant(), "") {
+					Kind = KindOf(trigger), Configured = true, Present = !listed.Contains(char.ToUpperInvariant(trigger[0])), Listed = false,
+				});
 			}
 			return result;
 		}
