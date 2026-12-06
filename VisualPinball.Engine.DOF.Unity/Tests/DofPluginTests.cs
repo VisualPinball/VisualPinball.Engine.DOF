@@ -767,6 +767,11 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(File.ReadAllBytes(Path.Combine(host.Factory.Store.Root, DofOutputWiring.FileName)), Is.EqualTo(wiring));
 			Assert.That(File.Exists(Path.Combine(host.Factory.Store.Root, DofToyNames.FileName)), Is.False, "no toys were added before");
 			Assert.That(host.Factory.RestoreOutputsAsync("outputs", snapshot, Request(), CancellationToken.None).Result.Message, Is.EqualTo("Nothing was changed."));
+			// the store took another folder meanwhile: these files aren't its own
+			var elsewhere = new DofPluginFactory(Path.Combine(host.Factory.Store.Root, "elsewhere"));
+			var refused = elsewhere.RestoreOutputsAsync("outputs", snapshot, Request(), CancellationToken.None).Result;
+			Assert.That((refused.Success, refused.Message), Is.EqualTo((false, "The outputs were in another folder then, so nothing was put back.")));
+			Assert.That(File.Exists(Path.Combine(elsewhere.Store.Root, DofOutputWiring.FileName)), Is.False);
 
 			// a game's triggers, apart from the outputs
 			var triggers = host.Factory.SnapshotOutputsAsync(DofPluginFactory.GameOutputsProvider, GameRequest(), CancellationToken.None).Result;
