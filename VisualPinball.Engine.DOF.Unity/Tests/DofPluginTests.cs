@@ -1488,6 +1488,39 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void ImportsOnlyIntoTheConfigurationTheUserAgreedToReplace()
+		{
+			var host = Host();
+			host.Import(381, "vpetest,S1");
+			var tool = new ConfigTool { Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(ConfigZip("vpetest,S2")) } };
+			host.Factory.ConfigToolHandler = () => tool;
+			var settings = new JObject { ["ConfigToolKey"] = "Key0123456789" };
+
+			// asked about one, another imported before the user agreed: nothing is downloaded
+			Assert.That(host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result.Confirmation, Is.Not.Null);
+			host.Import(381, "vpetest,S3");
+			var meanwhile = host.Factory.Store.Active.Id;
+			var refused = host.Factory.RunActionAsync("import-config-tool", Request(settings, true), CancellationToken.None).Result;
+			Assert.That((refused.Success, refused.Message), Is.EqualTo((false, "The configuration changed meanwhile, so nothing was imported. Look at it again, then import.")));
+			Assert.That(tool.Asked, Is.Empty);
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(meanwhile));
+
+			// another imported while it downloads: the download isn't imported over it
+			Assert.That(host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result.Confirmation, Is.Not.Null);
+			string during = null;
+			tool.Answer = () => {
+				host.Import(381, "vpetest,S4");
+				during = host.Factory.Store.Active.Id;
+				return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(ConfigZip("vpetest,S2")) };
+			};
+			var overtaken = host.Factory.RunActionAsync("import-config-tool", Request(settings, true), CancellationToken.None).Result;
+			Assert.That(overtaken.Success, Is.False);
+			Assert.That(tool.Asked, Has.Count.EqualTo(1));
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(during));
+			Assert.That(File.ReadAllText(Path.Combine(host.Factory.Store.Active.ConfigDir, "directoutputconfig.ini")), Does.Contain("vpetest,S4"));
+		}
+
+		[Test]
 		public void AStripOfThreeOutputsKeepsASettingOnItsFirstColumn()
 		{
 			var row = DofIniRow.Parse("[Config DOF]\r\ngame,S1,0,0,S4 Red\r\n", "game");
