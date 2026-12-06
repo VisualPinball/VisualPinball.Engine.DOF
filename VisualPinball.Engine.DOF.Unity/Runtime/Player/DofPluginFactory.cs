@@ -2150,7 +2150,10 @@ namespace VisualPinball.Engine.DOF.Player
 
 		#region Snapshots
 
-		private const string SnapshotHeader = "dof-outputs 1";
+		// the files are those of the folder it names: the store takes the host's folder once the plugin is created
+		private const string SnapshotHeader = "dof-outputs 2";
+
+		private static string SnapshotRoot(string root) => Convert.ToBase64String(Encoding.UTF8.GetBytes(root));
 
 		/// <summary>
 		/// The files a field's panel changes: the wiring, the toys the user added and the names given for the outputs, what fires them for the
@@ -2172,7 +2175,7 @@ namespace VisualPinball.Engine.DOF.Player
 			cancellation.ThrowIfCancellationRequested();
 			var files = SnapshotFiles(provider) ?? throw new ArgumentException("Unknown DOF outputs.", nameof(provider));
 			var root = Store.Root;
-			var text = new StringBuilder(SnapshotHeader).Append('\n').Append(provider).Append('\n');
+			var text = new StringBuilder(SnapshotHeader).Append('\n').Append(provider).Append('\n').Append(SnapshotRoot(root)).Append('\n');
 			lock (WiringFileLock) {
 				foreach (var file in files) {
 					var bytes = ReadSnapshotFile(Path.Combine(root, file));
@@ -2190,11 +2193,14 @@ namespace VisualPinball.Engine.DOF.Player
 			if (files == null) {
 				return new PluginActionResult(false, "Unknown DOF outputs.");
 			}
-			var kept = ParseSnapshot(provider, snapshot, files);
+			var root = Store.Root;
+			var kept = ParseSnapshot(provider, snapshot, files, root, out var elsewhere);
+			if (elsewhere) {
+				return new PluginActionResult(false, "The outputs were in another folder then, so nothing was put back.");
+			}
 			if (kept == null) {
 				return new PluginActionResult(false, "What the outputs were is not known, so nothing was put back.");
 			}
-			var root = Store.Root;
 			lock (WiringFileLock) {
 				cancellation.ThrowIfCancellationRequested();
 				// what changed, each file written next to its place first: a folder that can't take them changes nothing
@@ -2263,16 +2269,24 @@ namespace VisualPinball.Engine.DOF.Player
 				: "The toys fire as they did before." + (DofOwnership.InUse ? " A running game keeps what it started with: it applies from the next game." : ""));
 		}
 
-		/// <summary>The files of a snapshot of the provider, by name, null for a missing one; or null when it isn't one.</summary>
-		private static Dictionary<string, byte[]> ParseSnapshot(string provider, string snapshot, string[] files)
+		/// <summary>
+		/// The files of a snapshot of the provider, by name, null for a missing one; or null when it isn't one, or is one of another folder
+		/// than the root, which <paramref name="elsewhere"/> says.
+		/// </summary>
+		private static Dictionary<string, byte[]> ParseSnapshot(string provider, string snapshot, string[] files, string root, out bool elsewhere)
 		{
+			elsewhere = false;
 			var lines = (snapshot ?? "").Split('\n');
-			if (lines.Length != files.Length + 3 || lines[0] != SnapshotHeader || lines[1] != provider || lines[lines.Length - 1].Length != 0) {
+			if (lines.Length != files.Length + 4 || lines[0] != SnapshotHeader || lines[1] != provider || lines[lines.Length - 1].Length != 0) {
+				return null;
+			}
+			if (lines[2] != SnapshotRoot(root)) {
+				elsewhere = true;
 				return null;
 			}
 			var kept = new Dictionary<string, byte[]>();
 			for (var i = 0; i < files.Length; i++) {
-				var parts = lines[i + 2].Split('\t');
+				var parts = lines[i + 3].Split('\t');
 				if (parts.Length != 2 || parts[0] != files[i]) {
 					return null;
 				}
