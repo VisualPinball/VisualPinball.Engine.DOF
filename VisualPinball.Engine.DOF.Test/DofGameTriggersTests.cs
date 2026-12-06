@@ -156,6 +156,8 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That((back.SettingOf("t2", 30, 1), back.SettingOf("mm", 30, 4)), Is.EqualTo(("S2", "S4")), "the other games' as they are");
 			Assert.That(DofGameTriggers.Parse(back.Text).Text, Is.EqualTo(back.Text), "read as written");
 			Assert.That(DofGameTriggers.Parse("afm\t30\t7\tS6\r\n").SettingOf("afm", 30, 7), Is.EqualTo("S6"));
+			var cr = DofGameTriggers.Parse("﻿afm\t30\t7\tS6\rt2\t30\t1\tS1\r");
+			Assert.That((cr.SettingOf("afm", 30, 7), cr.SettingOf("t2", 30, 1)), Is.EqualTo(("S6", "S1")), "a byte order mark and lines that end in CR alone");
 			Assert.That(DofGameTriggers.Parse(null).IsEmpty, Is.True);
 		}
 	}

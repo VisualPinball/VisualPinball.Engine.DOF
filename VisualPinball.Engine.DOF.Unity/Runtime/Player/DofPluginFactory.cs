@@ -2213,14 +2213,14 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			lock (WiringFileLock) {
 				cancellation.ThrowIfCancellationRequested();
-				if (rows != null) {
-					var then = DofGameTriggers.Parse(kept[DofGameTriggers.FileName] == null ? null : Encoding.UTF8.GetString(kept[DofGameTriggers.FileName]));
-					var merged = DofGameTriggers.Load(root).WithRowsOf(then, rows);
-					kept[DofGameTriggers.FileName] = merged.IsEmpty ? null : new UTF8Encoding(false).GetBytes(merged.Text);
-				}
 				// what changed, each file written next to its place first: a folder that can't take them changes nothing
 				var changed = new List<(string Path, byte[] Now, byte[] Before)>();
 				try {
+					if (rows != null) {
+						var then = DofGameTriggers.Parse(kept[DofGameTriggers.FileName] == null ? null : Encoding.UTF8.GetString(kept[DofGameTriggers.FileName]));
+						var merged = DofGameTriggers.Load(root).WithRowsOf(then, rows);
+						kept[DofGameTriggers.FileName] = merged.IsEmpty ? null : new UTF8Encoding(false).GetBytes(merged.Text);
+					}
 					foreach (var file in files) {
 						var path = Path.Combine(root, file);
 						var now = ReadSnapshotFile(path);
