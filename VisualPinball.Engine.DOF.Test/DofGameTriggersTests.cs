@@ -145,5 +145,18 @@ namespace VisualPinball.Engine.DOF.Test
 			reset.Save(_root);
 			Assert.That(File.Exists(Path.Combine(_root, DofGameTriggers.FileName)), Is.False, "no file for nothing changed");
 		}
+
+		[Test]
+		public void PutsOneGamesTriggersBackAndKeepsTheOthers()
+		{
+			var before = DofGameTriggers.None.With("afm", 30, 7, "S6").With("t2", 30, 1, "S1");
+			var now = before.With("afm", 30, 7, "S9").With("afm", 30, 2, "L3").With("t2", 30, 1, "S2").With("mm", 30, 4, "S4");
+			var back = now.WithRowsOf(before, new[] { "AFM " });
+			Assert.That(back.Of("afm", 30), Is.EqualTo(new[] { (7, "S6") }), "the game's as they were, the one it added gone");
+			Assert.That((back.SettingOf("t2", 30, 1), back.SettingOf("mm", 30, 4)), Is.EqualTo(("S2", "S4")), "the other games' as they are");
+			Assert.That(DofGameTriggers.Parse(back.Text).Text, Is.EqualTo(back.Text), "read as written");
+			Assert.That(DofGameTriggers.Parse("afm\t30\t7\tS6\r\n").SettingOf("afm", 30, 7), Is.EqualTo("S6"));
+			Assert.That(DofGameTriggers.Parse(null).IsEmpty, Is.True);
+		}
 	}
 }
