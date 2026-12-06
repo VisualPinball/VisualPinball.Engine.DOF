@@ -176,6 +176,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 					report.Error($"The download from {downloadedFrom} has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini) to import.");
 					return report;
 				}
+				if (downloadedFrom != null) {
+					LeaveOutRouting(imported, downloadedFrom, report);
+				}
 				// held until Write copied them: an import published meanwhile must not prune the revision the merge keeps files of
 				using var lease = _store.AcquireForReading();
 				var active = lease?.Revision;
@@ -582,6 +585,27 @@ namespace VisualPinball.Engine.DOF.Configuration
 		#region Classification
 
 		/// <summary>The files of one configuration, by role. Paths point into staging or into the previous revision.</summary>
+		/// <summary>
+		/// Leaves the cabinet files and the global config out of a download. The Config Tool's zip brings the ini files and
+		/// what they use, such as shapes and table mappings; which boards DOF drives, and how, is the cabinet's and the global
+		/// config's, which the user keeps when importing a download, as asked.
+		/// </summary>
+		private static void LeaveOutRouting(ConfigSet set, string origin, DofImportReport report)
+		{
+			var left = set.Cabinets.Select(f => f.Origin).ToList();
+			if (set.GlobalConfig != null) {
+				left.Add(set.GlobalConfig.Origin);
+			}
+			if (left.Count == 0) {
+				return;
+			}
+			set.Cabinets.Clear();
+			set.Cabinet = null;
+			set.GlobalConfig = null;
+			report.Warning(DofReportTopic.Files, $"Left out of the download from {origin}: {string.Join(", ", left)}. "
+				+ "A download brings the ini files and what they use; your cabinet file and global config stay as they are.");
+		}
+
 		private sealed class ConfigSet
 		{
 			public readonly SortedDictionary<int, ConfigFile> Inis = new SortedDictionary<int, ConfigFile>();
