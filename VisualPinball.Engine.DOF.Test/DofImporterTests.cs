@@ -163,6 +163,20 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void LeavesTheCabinetAndGlobalConfigOutOfADownload()
+		{
+			Accepted(_importer.Import(Folder("installed", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", Cabinet)), DofImportMode.Replace));
+			var download = File.ReadAllBytes(Zip("download.zip", ("directoutputconfig.ini", Header + "afm,S7\r\n"),
+				("Cabinet.xml", Cabinet.Replace("<Name>Test</Name>", "<Name>Downloaded</Name>")), ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig)));
+			var report = Accepted(_importer.ImportDownload(download, DofConfigToolClient.Origin, null));
+			Assert.That(Has(report, DofReportSeverity.Warning, "Left out of the download from the DOF Config Tool: Cabinet.xml, GlobalConfig_B2SServer.xml."), Is.True, report.ToString());
+			var revision = _store.Active;
+			Assert.That(DofCatalog.Load(revision).Rows, Is.EqualTo(new[] { new DofRomRow(1, "afm") }), "the ini files are the download's");
+			Assert.That(File.ReadAllText(Path.Combine(revision.ConfigDir, "Cabinet.xml")), Does.Contain("<Name>Test</Name>"), "the cabinet stays the user's");
+			Assert.That(File.Exists(Path.Combine(revision.BasePath, DofRevision.SourceFolder, "GlobalConfig_B2SServer.xml")), Is.False);
+		}
+
+		[Test]
 		public void SaysWhichDevicesAMergeNoLongerConfigures()
 		{
 			Accepted(_importer.Import(Zip("before.zip", ("directoutputconfig30.ini", MainIni), ("directoutputconfig51.ini", SecondIni), ("directoutputconfig52.ini", SecondIni))));
