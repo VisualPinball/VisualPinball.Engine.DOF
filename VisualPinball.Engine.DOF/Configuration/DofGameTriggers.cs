@@ -88,7 +88,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				return None;
 			}
 			var settings = new Dictionary<Key, string>();
-			foreach (var line in text.Split('\n').Select(l => l.TrimEnd('\r'))) {
+			// as the file reads: without a byte order mark, and its lines however they end
+			using var reader = new StringReader(text[0] == '﻿' ? text.Substring(1) : text);
+			string line;
+			while ((line = reader.ReadLine()) != null) {
 				var parts = line.Split('\t');
 				if (parts.Length != 4 || parts[0].Trim().Length == 0
 					|| !int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var device)
