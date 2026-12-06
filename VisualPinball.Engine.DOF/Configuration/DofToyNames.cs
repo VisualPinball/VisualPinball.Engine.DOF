@@ -93,9 +93,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		public DofToyNames With(int device, int port, string name, bool rgb = false)
 		{
+			var clean = Clean(name);
+			// what Load would leave out again
+			if (rgb && clean.Length > 0 && port > DofOutputWiring.MaxOutput - 2) {
+				throw new ArgumentOutOfRangeException(nameof(port), $"An RGB toy takes three outputs in a row: port {port} is too close to the last, {DofOutputWiring.MaxOutput}.");
+			}
 			var names = _names.ToDictionary(e => e.Key, e => e.Value);
 			var colours = new HashSet<(int, int)>(_rgb);
-			var clean = Clean(name);
 			if (clean.Length == 0) {
 				names.Remove((device, port));
 				colours.Remove((device, port));

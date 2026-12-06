@@ -111,6 +111,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(fast.MoveSpeed, Is.EqualTo(20000));
 			fast.Delay = 10;
 			Assert.That(DofTriggerSyntax.Parse(DofTriggerSyntax.Format(fast)).Rules.Single().MoveSpeed, Is.EqualTo(20000), "faster than AS takes");
+			Assert.That(DofTriggerSyntax.Parse("S1 Red ADU ASS-5MS").Rules.Single().MoveSpeed, Is.EqualTo(10), "a negative time is the least speed, as libdof takes it");
 		}
 
 		[Test]

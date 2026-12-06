@@ -241,6 +241,11 @@ namespace VisualPinball.Engine.DOF.Player
 							? $"On device {device}, {What(values[0].Port, outputs[0])} names {ToyName(toy)}, which a test can't light."
 							: $"DOF could not light the toy on output {outputs[0]} of device {device} ({status}).");
 					}
+					// cancelled while the toy was set: not lit at all, not even for a moment
+					if (cancellation.IsCancellationRequested) {
+						native.TestToy(device, values[0].Port, 0, out _);
+						return (false, $"Cancelled: {ToyName(toy)} on output {outputs[0]} of device {device} was to be lit for {Seconds(duration)} s.");
+					}
 					var opened = native.SetOutputGate(true);
 					var stopped = cancellation.WaitHandle.WaitOne(duration);
 					native.SetOutputGate(false);

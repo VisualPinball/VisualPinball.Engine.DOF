@@ -1473,6 +1473,15 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void AStripOfThreeOutputsKeepsASettingOnItsFirstColumn()
+		{
+			var row = DofIniRow.Parse("[Config DOF]\r\ngame,S1,0,0,S4 Red\r\n", "game");
+			Assert.That(DofPluginFactory.SettingOfToy(row, 1, 3, true), Is.EqualTo("S1"), "the first column's, the other two empty");
+			Assert.That(DofPluginFactory.SettingOfToy(row, 1, 1, true), Is.EqualTo("S1"));
+			Assert.That(DofPluginFactory.SettingOfToy(row, 2, 3, true), Is.Null, "more than one setting");
+		}
+
+		[Test]
 		public void BoardCardsSayWhetherAGameSetsThemUp()
 		{
 			DofPluginFactory.BoardUse Use(bool cabinet, bool auto, (string, int)[] boards, params int[] inis) => new DofPluginFactory.BoardUse(cabinet, auto, boards, inis);
@@ -1502,6 +1511,14 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.Status("LedWiz", 2, Use(true, false, ledWiz1, 2)).Tone, Is.EqualTo(PluginInfoTone.Warning));
 			Assert.That(DofPluginFactory.Status("PacLed64", 21, Use(true, false, new[] { ("PacLed64", 2) })).Tone, Is.EqualTo(PluginInfoTone.Good));
 			Assert.That(DofPluginFactory.Status("PacUIO", 28, Use(true, false, new[] { ("PacUIO", 0) })).Tone, Is.EqualTo(PluginInfoTone.Warning));
+			// a PacUIO's first unit is Id 0, one of them, not its type alone
+			Assert.That(DofPluginFactory.Status("PacUIO", 27, Use(true, false, new[] { ("PacUIO", 0) })).Tone, Is.EqualTo(PluginInfoTone.Good));
+			Assert.That(DofPluginFactory.Status("PacUIO", 27, Use(true, false, new[] { ("PacUIO", 1) })).Tone, Is.EqualTo(PluginInfoTone.Warning));
+			// the file as the configuration names it, and one DOF skips drives nothing
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(false, true, none, new[] { 1 }, new Dictionary<int, string> { [1] = "directoutputconfig.ini" })).Text,
+				Is.EqualTo("Set up by DOF, and games drive it with directoutputconfig.ini"));
+			Assert.That(DofPluginFactory.Status("Pinscape", -1, new DofPluginFactory.BoardUse(false, true, none, new int[0], null, new[] { 51 })),
+				Is.EqualTo(("Set up by DOF, but nothing drives it: DOF skips directoutputconfig51.ini, which has no colours or no rows", PluginInfoTone.Warning)));
 			// only a Pinscape knows its unit
 			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(true, false, new[] { ("Pinscape", 1) }, 51)),
 				Is.EqualTo(("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral)));
