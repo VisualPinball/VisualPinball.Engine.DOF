@@ -1495,6 +1495,18 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			var tool = new ConfigTool { Answer = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(ConfigZip("vpetest,S2")) } };
 			host.Factory.ConfigToolHandler = () => tool;
 			var settings = new JObject { ["ConfigToolKey"] = "Key0123456789" };
+			var first = host.Factory.Store.Active.Id;
+
+			// confirmed without the question, or after one about another import: nothing is replaced
+			var unasked = host.Factory.RunActionAsync("import-config-tool", Request(settings, true), CancellationToken.None).Result;
+			Assert.That(unasked.Success, Is.False);
+			Assert.That(tool.Asked, Is.Empty);
+			var zip = Path.Combine(host.Root, "other.zip");
+			File.WriteAllBytes(zip, ConfigZip("vpetest,S5"));
+			Assert.That(host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result.Confirmation, Is.Not.Null);
+			var another = host.Factory.RunActionAsync("import-zip", Request(new JObject { ["ImportZip"] = zip }, true), CancellationToken.None).Result;
+			Assert.That(another.Success, Is.False);
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(first));
 
 			// asked about one, another imported before the user agreed: nothing is downloaded
 			Assert.That(host.Factory.RunActionAsync("import-config-tool", Request(settings), CancellationToken.None).Result.Confirmation, Is.Not.Null);
