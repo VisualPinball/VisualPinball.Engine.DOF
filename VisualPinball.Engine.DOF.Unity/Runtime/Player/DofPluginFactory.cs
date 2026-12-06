@@ -1949,25 +1949,27 @@ namespace VisualPinball.Engine.DOF.Player
 		private static readonly PluginActionResult ChangedMeanwhile =
 			new PluginActionResult(false, "The configuration changed meanwhile, so nothing was imported. Look at it again, then import.");
 
-		// The configuration the last Clear question was about: the user agreed to clear that one, not one imported meanwhile, such
-		// as by another player using the same folder.
+		// The folder and configuration the last Clear question was about: the user agreed to clear that one, not one imported
+		// meanwhile, such as by another player using the same folder.
 		private string _clearAsked;
 
 		private PluginActionResult ClearConfiguration(PluginChoiceRequest request)
 		{
-			var active = Store.Active;
+			var store = Store;
+			var active = store.Active;
 			if (active == null) {
 				return new PluginActionResult(false, "No DOF configuration is imported.");
 			}
+			var agreed = store.Root + "\n" + active.Id;
 			if (!request.Confirmed) {
-				Volatile.Write(ref _clearAsked, active.Id);
+				Volatile.Write(ref _clearAsked, agreed);
 				return PluginActionResult.Ask(new PluginConfirmation("Clear your DOF configuration?",
 					$"This removes the configuration imported {When(active)}, your cabinet file and LED strips included. DOF drives no toys from the next game until you import a configuration again. This can't be undone.",
 					"Clear"));
 			}
 			var asked = Interlocked.Exchange(ref _clearAsked, null);
-			// the one the user agreed to clear, not one an import activated since
-			if (asked != null && asked != active.Id || !Store.Clear(active.Id)) {
+			// only after the question, about this folder and the configuration in it now: not one an import activated since
+			if (asked != agreed || !store.Clear(active.Id)) {
 				return new PluginActionResult(false, "The configuration changed meanwhile. Look at it again, then clear it.");
 			}
 			Logger.Info("[DOF] Configuration " + active.Id + " cleared.");
