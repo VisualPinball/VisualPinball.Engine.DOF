@@ -27,10 +27,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public int PortCount { get; }
 		/// <summary>The colours the file defines, which its settings name.</summary>
 		public IReadOnlyList<DofColor> Colors { get; }
+		/// <summary>Whether libdof loads the file: it skips one without colours or without rows.</summary>
+		public bool Loaded { get; }
 
 		internal DofCatalogDevice(int number, string fileName, IReadOnlyList<string> ports, IReadOnlyList<string> roms,
-			IReadOnlyList<int> rgbPorts = null, int portExtent = 0, IReadOnlyList<DofColor> colors = null)
+			IReadOnlyList<int> rgbPorts = null, int portExtent = 0, IReadOnlyList<DofColor> colors = null, bool loaded = true)
 		{
+			Loaded = loaded;
 			Colors = colors ?? Array.Empty<DofColor>();
 			Number = number;
 			FileName = fileName;
@@ -242,7 +245,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					if (string.IsNullOrWhiteSpace(names[port - 1])) names[port - 1] = pair.Value.Name;
 					extent = Math.Max(extent, port + 2);
 				}
-				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, names, ini.Roms, rgbPorts.ToList(), extent, ini.Colors));
+				devices.Add(new DofCatalogDevice(ini.Device, ini.Name, names, ini.Roms, rgbPorts.ToList(), extent, ini.Colors, ini.HasColorSection && ini.Roms.Count > 0));
 				rows.AddRange(ini.Roms.Select(r => new DofRomRow(ini.Device, r)));
 			}
 			// libdof lists the ini files in directory order, which differs between file systems; a stable sort by device
@@ -296,7 +299,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 				return result;
 			}
 			var toys = DofXml.FirstChild(xml.Root, "Toys")?.Elements().ToList() ?? new List<System.Xml.Linq.XElement>();
-			var strips = new Dictionary<string, DofCatalogStrip>(StringComparer.OrdinalIgnoreCase);
+			// by the name as written, as libdof tells its toys apart
+			var strips = new Dictionary<string, DofCatalogStrip>(StringComparer.Ordinal);
 			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedStrip")) {
 				var name = DofXml.Value(toy, "Name")?.Trim();
 				if (string.IsNullOrEmpty(name) || strips.ContainsKey(name)) {

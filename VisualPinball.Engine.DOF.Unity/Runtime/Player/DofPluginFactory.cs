@@ -491,7 +491,8 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			var catalog = CatalogOf(revision);
 			return new BoardUse(catalog.HasCabinet, !catalog.HasCabinet || DofGameSetup.AutoConfigEnabled(revision),
-				catalog.Controllers.Select(c => (c.Type, c.Number)), catalog.Devices.Select(d => d.Number));
+				catalog.Controllers.Select(c => (c.Type, c.Number)), catalog.Devices.Where(d => d.Loaded).Select(d => d.Number),
+				catalog.Devices.GroupBy(d => d.Number).ToDictionary(g => g.Key, g => g.First().FileName), catalog.Devices.Where(d => !d.Loaded).Select(d => d.Number));
 		}
 
 		/// <summary>
@@ -504,16 +505,25 @@ namespace VisualPinball.Engine.DOF.Player
 			public readonly bool AutoConfig;
 			/// <summary>The controllers the cabinet file names: their type, such as <c>LedWiz</c>, and number (0 for none).</summary>
 			public readonly HashSet<(string Type, int Number)> CabinetBoards;
-			/// <summary>The N of the configuration's directoutputconfigN.ini files.</summary>
+			/// <summary>The N of the configuration's directoutputconfigN.ini files that libdof loads.</summary>
 			public readonly HashSet<int> IniDevices;
+			/// <summary>The N of the ones it skips, such as one without colours.</summary>
+			public readonly HashSet<int> SkippedDevices;
+			private readonly IReadOnlyDictionary<int, string> _files;
 
-			public BoardUse(bool hasCabinet, bool autoConfig, IEnumerable<(string Type, int Number)> cabinetBoards, IEnumerable<int> iniDevices)
+			public BoardUse(bool hasCabinet, bool autoConfig, IEnumerable<(string Type, int Number)> cabinetBoards, IEnumerable<int> iniDevices,
+				IReadOnlyDictionary<int, string> files = null, IEnumerable<int> skipped = null)
 			{
 				HasCabinet = hasCabinet;
 				AutoConfig = autoConfig;
 				CabinetBoards = new HashSet<(string, int)>(cabinetBoards);
 				IniDevices = new HashSet<int>(iniDevices);
+				SkippedDevices = new HashSet<int>(skipped ?? Enumerable.Empty<int>());
+				_files = files ?? new Dictionary<int, string>();
 			}
+
+			/// <summary>The name of the ini file of a device as the configuration has it, such as directoutputconfig.ini for device 1.</summary>
+			public string FileOf(int device) => _files.TryGetValue(device, out var name) && !string.IsNullOrEmpty(name) ? name : $"directoutputconfig{device}.ini";
 
 			/// <summary>
 			/// Whether the cabinet file names the board: by its number where libdof tells the boards of its type apart by one the
@@ -532,7 +542,8 @@ namespace VisualPinball.Engine.DOF.Player
 					"PacUIO" => device - 27,
 					_ => 0,
 				};
-				return number < 0 ? (bool?)null : number == 0 || CabinetBoards.Contains((type, number));
+				// a PacUIO's units start at 0, which is one of them, not its type alone
+				return number < 0 ? (bool?)null : (number == 0 && type != "PacUIO") || CabinetBoards.Contains((type, number));
 			}
 		}
 
@@ -556,7 +567,12 @@ namespace VisualPinball.Engine.DOF.Player
 				return ("Not set up: your cabinet file doesn't name it and turns DOF's own setup off", PluginInfoTone.Warning);
 			}
 			var (from, to) = IniRange(type, device);
-			var files = use.IniDevices.Where(n => n >= from && n <= to).OrderBy(n => n).Select(n => $"directoutputconfig{n}.ini").ToList();
+			var files = use.IniDevices.Where(n => n >= from && n <= to).OrderBy(n => n).Select(use.FileOf).ToList();
+			var skipped = use.SkippedDevices.Where(n => n >= from && n <= to).OrderBy(n => n).Select(use.FileOf).ToList();
+			if (files.Count == 0 && skipped.Count > 0) {
+				return ($"Set up by DOF, but nothing drives it: DOF skips {string.Join(" and ", skipped)}, which {(skipped.Count == 1 ? "has" : "have")} no colours or no rows",
+					PluginInfoTone.Warning);
+			}
 			if (files.Count == 0) {
 				return (device > 0
 					? $"Set up by DOF, but nothing drives it: the configuration has no directoutputconfig{device}.ini"
@@ -816,7 +832,7 @@ namespace VisualPinball.Engine.DOF.Player
 					// one saved on the green or blue of an RGB toy, from before an import made one of it, is reset with the toy
 					var inside = width == 3 && (triggers.SettingOf(row.Rom, device.Number, port + 1) != null || triggers.SettingOf(row.Rom, device.Number, port + 2) != null);
 					// as libdof reads it, the configuration's variables replaced: what the user's own can say too
-					output.ConfiguredTrigger = ini?.ResolvedSettingOf(port, width) ?? "";
+					output.ConfiguredTrigger = (ini == null ? null : SettingOfToy(ini, port, width, true)) ?? "";
 					output.Trigger = applies ? DofIniRow.Fit(saved, width == 3, out _) : output.ConfiguredTrigger;
 					output.TriggerChanged = saved != null || inside;
 					if (catalog.CabinetStrips.TryGetValue((device.Number, port), out var strip)) {
@@ -960,8 +976,8 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, unfit);
 				}
 				// what the configuration says is no change, also with its variables replaced
-				if (string.Equals(setting, ini.SettingOf(port, width), StringComparison.Ordinal)
-					|| string.Equals(setting, ini.ResolvedSettingOf(port, width), StringComparison.Ordinal)) {
+				if (string.Equals(setting, SettingOfToy(ini, port, width, false), StringComparison.Ordinal)
+					|| string.Equals(setting, SettingOfToy(ini, port, width, true), StringComparison.Ordinal)) {
 					setting = null;
 				} else if (setting.Length > 0) {
 					// kept as the user wrote it, fitted where it is used (DofGameConfig.Change): a colour that only fitting it to an RGB
@@ -1822,6 +1838,8 @@ namespace VisualPinball.Engine.DOF.Player
 			var file = Path.GetFileName(source).Replace("{", "{{").Replace("}", "}}");
 			var replacing = AskBeforeReplacing(request, mode == DofImportMode.Replace
 				? "Importing the folder replaces the whole configuration imported {0}, your cabinet file and LED strips included."
+				: single && source.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+					? $"Importing {file} replaces all the ini files of the configuration imported {{0}}: a device it isn't the file of loses its own. Files it doesn't have stay, such as your cabinet file with its LED strips."
 				: single
 					? $"Importing replaces {file} of the configuration imported {{0}}. Its other files stay."
 					: "Importing replaces the ini files of the configuration imported {0}, and the other files the import has. Files it doesn't have stay, such as your cabinet file with its LED strips.");
@@ -2062,14 +2080,26 @@ namespace VisualPinball.Engine.DOF.Player
 			return new PluginActionResult(success, message);
 		}
 
+		/// <summary>
+		/// What a row of the configuration sets on a toy, as written or with its variables replaced; null where its columns say more
+		/// than one setting. A strip the catalog made a toy of three outputs keeps a setting on its first column, with nothing on the
+		/// other two, as the configuration may have it for a toy of one output there.
+		/// </summary>
+		internal static string SettingOfToy(DofIniRow row, int port, int width, bool resolved)
+		{
+			string Of(int p, int w) => resolved ? row.ResolvedSettingOf(p, w) : row.SettingOf(p, w);
+			var setting = Of(port, width);
+			if (setting != null || width != 3) {
+				return setting;
+			}
+			return Of(port + 1, 1) == "" && Of(port + 2, 1) == "" ? Of(port, 1) : null;
+		}
+
 		private PluginActionResult ResetWiring(PluginChoiceRequest request)
 		{
 			var root = Store.Root;
-			if (!request.Confirmed && !((ReadWiring(root)?.IsEmpty ?? false) && (ReadPortNames(root)?.IsEmpty ?? false))) {
-				return PluginActionResult.Ask(new PluginConfirmation("Reset the outputs?",
-					"Every output gets what the configuration puts on it again: the toys you moved go back, and the names you gave outputs go, on every board. This can't be undone.", "Reset"));
-			}
 			lock (WiringFileLock) {
+				// asked about what is reset, as read under the lock the reset holds
 				var wiring = ReadWiring(root);
 				var described = ReadPortNames(root);
 				if (wiring == null || described == null) {
@@ -2077,6 +2107,10 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 				if (wiring.IsEmpty && described.IsEmpty) {
 					return new PluginActionResult(false, "No output is moved or named.");
+				}
+				if (!request.Confirmed) {
+					return PluginActionResult.Ask(new PluginConfirmation("Reset the outputs?",
+						"Every output gets what the configuration puts on it again: the toys you moved go back, and the names you gave outputs go, on every board. This can't be undone.", "Reset"));
 				}
 				var wiringReset = false;
 				try {

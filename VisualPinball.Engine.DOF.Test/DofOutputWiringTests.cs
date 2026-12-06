@@ -180,6 +180,8 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(loaded.NameOf(1, 40), Is.EqualTo("Gear motor"));
 			Assert.That(loaded.PortsOf(2), Is.EqualTo(new[] { 33 }));
 			// an RGB toy, on its port and the next two
+			Assert.Throws<ArgumentOutOfRangeException>(() => loaded.With(1, DofOutputWiring.MaxOutput, "Lamp", true), "an RGB toy Load would leave out");
+			Assert.That(loaded.With(1, DofOutputWiring.MaxOutput, "Lamp").NameOf(1, DofOutputWiring.MaxOutput), Is.EqualTo("Lamp"));
 			var rgb = loaded.With(1, 50, "Lamp", true);
 			Assert.That((rgb.IsRgb(1, 50), rgb.StartOf(1, 52), rgb.StartOf(1, 53), rgb.StartOf(1, 40)), Is.EqualTo((true, 50, 0, 40)));
 			rgb.Save(_root);

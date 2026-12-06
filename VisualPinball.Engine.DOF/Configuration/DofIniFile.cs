@@ -138,6 +138,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var variables = new List<string>();
 			var tableVariables = new List<string>();
 			var colors = new List<DofColor>();
+			// libdof reads the colours of the first [Colors DOF] section, or else of the first [Colors LedWiz] one, even when it is empty
+			List<string> colorsDof = null, colorsLedWiz = null, colorLines = null;
 			var unknown = new List<string>();
 			string section = null;
 			var configFound = false;
@@ -161,6 +163,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 						expectHeader = Array.Exists(ConfigSections, s => string.Equals(s, line, StringComparison.OrdinalIgnoreCase));
 						configFound |= expectHeader;
 						rows = null;
+						colorLines = null;
+						if (string.Equals(line, "[Colors DOF]", StringComparison.OrdinalIgnoreCase) && colorsDof == null) {
+							colorLines = colorsDof = new List<string>();
+						} else if (string.Equals(line, "[Colors LedWiz]", StringComparison.OrdinalIgnoreCase) && colorsLedWiz == null) {
+							colorLines = colorsLedWiz = new List<string>();
+						}
 						if (string.Equals(line, ConfigSections[0], StringComparison.OrdinalIgnoreCase) && configDof == null) {
 							rows = configDof = new List<string>();
 						} else if (string.Equals(line, ConfigSections[1], StringComparison.OrdinalIgnoreCase) && configOuts == null) {
@@ -184,11 +192,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 						}
 						continue;
 					}
-					// DOF reads the colours only from a section with at least one line, comments not counted.
-					if (line[0] != '#' && (string.Equals(section, "[Colors DOF]", StringComparison.OrdinalIgnoreCase) || string.Equals(section, "[Colors LedWiz]", StringComparison.OrdinalIgnoreCase))) {
-						HasColorSection = true;
-						if (DofColor.TryParse(line, out var color) && colors.All(c => !string.Equals(c.Name, color.Name, StringComparison.OrdinalIgnoreCase))) {
-							colors.Add(color);
+					if (string.Equals(section, "[Colors DOF]", StringComparison.OrdinalIgnoreCase) || string.Equals(section, "[Colors LedWiz]", StringComparison.OrdinalIgnoreCase)) {
+						if (line[0] != '#') {
+							colorLines?.Add(line);
 						}
 						continue;
 					}
@@ -222,6 +228,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 						roms.Add(rom);
 					}
 					rows?.Add(line);
+				}
+			}
+			// DOF skips a file whose colour section has no line, comments not counted
+			var colorData = colorsDof ?? colorsLedWiz;
+			HasColorSection = colorData != null && colorData.Count > 0;
+			foreach (var line in colorData ?? new List<string>()) {
+				if (DofColor.TryParse(line, out var color) && colors.All(c => !string.Equals(c.Name, color.Name, StringComparison.OrdinalIgnoreCase))) {
+					colors.Add(color);
 				}
 			}
 			PortNames = (configDof != null ? dofHeader : outsHeader) ?? Array.Empty<string>();

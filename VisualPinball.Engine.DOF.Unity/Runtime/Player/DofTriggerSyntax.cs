@@ -259,7 +259,8 @@ namespace VisualPinball.Engine.DOF.Player
 					&& IsInteger(t.Substring(3, t.Length - 5))) {
 					// in how many milliseconds it crosses the area, as libdof turns it into a speed
 					var ms = ParseInt(t.Substring(3, t.Length - 5));
-					rule.MoveSpeed = Clamp(ms > 0 ? 100000 / ms : 100000, 10, 100000);
+					// a negative time as libdof takes it too: a speed below the least, so the least
+					rule.MoveSpeed = Clamp(ms != 0 ? 100000 / ms : 100000, 10, 100000);
 					rule.Area = true;
 				} else if (Sized(t, "AD", 3) || Sized(t, "ASD", 4)) {
 					var move = Move(t[t.Length - 1]);

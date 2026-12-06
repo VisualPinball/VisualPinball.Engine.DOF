@@ -106,6 +106,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// <param name="cancellation">Stops the import before it becomes the active configuration.</param>
 		public DofImportReport ImportDownload(byte[] zip, string origin, IReadOnlyDictionary<string, string> serialOverrides, CancellationToken cancellation = default)
 		{
+			// a download, named or not: it has to bring ini files
+			origin = string.IsNullOrWhiteSpace(origin) ? "the download" : origin;
 			if (zip == null || zip.Length == 0) {
 				var empty = new DofImportReport { Origin = origin };
 				empty.Error("The download is empty.");

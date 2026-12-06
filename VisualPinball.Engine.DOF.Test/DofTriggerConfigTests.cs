@@ -47,6 +47,25 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void TheColoursAreTheFirstDofSectionsAsLibdofReadsThem()
+		{
+			var root = Path.Combine(Path.GetTempPath(), "vpe-dof-colors-" + Guid.NewGuid().ToString("N"));
+			Directory.CreateDirectory(root);
+			try {
+				var path = Path.Combine(root, "directoutputconfig30.ini");
+				File.WriteAllText(path, "[Colors LedWiz]\r\nRed=#00FF00FF\r\nGreen=#00FF00FF\r\n[Colors DOF]\r\nRed=#FF0000FF\r\n[Config DOF]\r\nafm,S1\r\n");
+				var ini = DofIniFile.Load(path);
+				Assert.That(ini.Colors.Select(c => (c.Name, c.Red, c.Green)), Is.EqualTo(new[] { ("Red", (byte)255, (byte)0) }), "[Colors DOF] alone");
+				Assert.That(ini.HasColorSection, Is.True);
+				File.WriteAllText(path, "[Colors DOF]\r\n# none\r\n[Colors LedWiz]\r\nRed=#00FF00FF\r\n[Config DOF]\r\nafm,S1\r\n");
+				ini = DofIniFile.Load(path);
+				Assert.That((ini.HasColorSection, ini.Colors.Count), Is.EqualTo((false, 0)), "an empty [Colors DOF] is the one libdof reads, and it skips the file");
+			} finally {
+				Directory.Delete(root, true);
+			}
+		}
+
+		[Test]
 		public void ReadsTriggersWithTheirVariablesReplaced()
 		{
 			var t2 = DofIniRow.Parse(Ini, "t2");
