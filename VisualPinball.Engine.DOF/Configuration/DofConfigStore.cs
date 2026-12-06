@@ -101,7 +101,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				}
 			}
 			if (prune) {
-				Prune();
+				PruneAfterChange();
 			}
 		}
 
@@ -123,7 +123,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				}
 				WritePointers(null);
 			}
-			Prune();
+			PruneAfterChange();
 			return true;
 		}
 
@@ -169,7 +169,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				WritePointers(revision.Id);
 				_pending.Remove(revision.Id);
 			}
-			Prune();
+			PruneAfterChange();
 			return true;
 		}
 
@@ -216,6 +216,17 @@ namespace VisualPinball.Engine.DOF.Configuration
 				foreach (var dir in remove) {
 					TryDelete(dir);
 				}
+			}
+		}
+
+		// The change is made once the pointer is written or the lease released: a deletion that fails then is the next prune's,
+		// not a failure of the change.
+		private void PruneAfterChange()
+		{
+			try {
+				Prune();
+			} catch (IOException) {
+			} catch (UnauthorizedAccessException) {
 			}
 		}
 
