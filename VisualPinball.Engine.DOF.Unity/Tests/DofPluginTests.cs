@@ -1651,6 +1651,13 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(cleared.Success, Is.True, cleared.Message);
 			Assert.That(host.Factory.Store.Active, Is.Null);
 			Assert.That(Directory.Exists(active.BasePath), Is.False);
+
+			// the question was about the configuration cleared: confirming again clears nothing imported since
+			host.Import(382, "vpetest,S2");
+			var since = host.Factory.Store.Active.Id;
+			var again = host.Factory.RunActionAsync("clear-config", Request(confirmed: true), CancellationToken.None).Result;
+			Assert.That(again.Success, Is.False);
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(since));
 		}
 
 		[Test]
