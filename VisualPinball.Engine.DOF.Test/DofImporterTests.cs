@@ -163,6 +163,33 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void ConnectsTheBoardsTheCabinetNamesToTheirIniFiles()
+		{
+			// LedWiz 1 named without an equivalent; LedWiz 2 with a toy on one of its outputs; a PacDrive by its default name
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>true</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Name>Left</Name><Number>1</Number></LedWiz><LedWiz><Number>2</Number></LedWiz><PacDrive /></OutputControllers>"
+				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>LedWiz 02.05</OutputName></Shaker></Toys></Cabinet>\r\n";
+			var report = Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig.ini", MainIni), ("directoutputconfig2.ini", SecondIni),
+				("directoutputconfig19.ini", SecondIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names PacDrive without connecting it to directoutputconfig19.ini"), Is.True, report.ToString());
+			Assert.That(report.ToString(), Does.Not.Contain("names LedWiz 02"), "a toy of the cabinet file uses it already");
+			var revision = _store.Active;
+			Assert.That(DofCatalog.Load(revision).EquivalentDevices, Is.EqualTo(new[] { 1, 19 }));
+			var toys = XDocument.Load(Path.Combine(revision.ConfigDir, "Cabinet.xml")).Root.Element("Toys").Elements("LedWizEquivalent").ToList();
+			Assert.That(toys.Select(t => t.Element("Name").Value), Is.EqualTo(new[] { "Left Equivalent", "PacDrive Equivalent" }));
+			var outputs = toys[0].Element("Outputs").Elements().ToList();
+			Assert.That(outputs.Count, Is.EqualTo(32));
+			Assert.That((outputs[4].Element("OutputName").Value, outputs[4].Element("LedWizEquivalentOutputNumber").Value), Is.EqualTo(("Left\\Left.05", "5")), "as DOF names a LedWiz's outputs");
+			Assert.That(toys[1].Element("Outputs").Elements().Select(o => o.Element("OutputName").Value).Last(), Is.EqualTo("PacDrive.16"), "as DOF names a PacDrive's");
+
+			// imported again, nothing more is added
+			var again = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig.ini", MainIni))));
+			Assert.That(again.ToString(), Does.Not.Contain("VPE connected"));
+			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")).Root.Element("Toys").Elements("LedWizEquivalent").Count(), Is.EqualTo(2));
+		}
+
+		[Test]
 		public void LeavesTheCabinetAndGlobalConfigOutOfADownload()
 		{
 			Accepted(_importer.Import(Folder("installed", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", Cabinet)), DofImportMode.Replace));

@@ -255,10 +255,14 @@ namespace VisualPinball.Engine.DOF.Configuration
 				HasCabinet = hasCabinet,
 				CabinetOutputs = cabinetOutputs,
 				CabinetStrips = cabinetStrips,
+				EquivalentDevices = cabinetDevices.ToList(),
 				CabinetDevicesWithoutIni = cabinetDevices.Where(d => devices.All(i => i.Number != d)).ToList(),
 				LegacyInis = current.Count == 0 && legacy.Count > 0,
 			};
 		}
+
+		/// <summary>The devices the cabinet file's LedWiz equivalents stand for, which DOF fires the ini files of those numbers through.</summary>
+		public IReadOnlyList<int> EquivalentDevices { get; private set; } = Array.Empty<int>();
 
 		/// <summary>
 		/// The devices the cabinet file's LedWiz equivalents stand for that no ini file of the configuration is: no row puts
@@ -346,7 +350,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// The controller elements of a cabinet file, as libdof reads them: the children of the root's
 		/// <c>OutputControllers</c>, when the root is <c>Cabinet</c> as written (a prefixed root is no cabinet to libdof).
 		/// </summary>
-		private static IEnumerable<System.Xml.Linq.XElement> CabinetControllers(System.Xml.Linq.XDocument xml)
+		internal static IEnumerable<System.Xml.Linq.XElement> CabinetControllers(System.Xml.Linq.XDocument xml)
 			=> xml.Root == null || DofXml.LiteralName(xml.Root) != "Cabinet"
 				? Enumerable.Empty<System.Xml.Linq.XElement>()
 				: DofXml.FirstChild(xml.Root, "OutputControllers")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>();
