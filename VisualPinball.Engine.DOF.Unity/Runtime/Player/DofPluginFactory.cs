@@ -498,7 +498,8 @@ namespace VisualPinball.Engine.DOF.Player
 			var catalog = CatalogOf(revision);
 			return new BoardUse(catalog.HasCabinet, !catalog.HasCabinet || DofGameSetup.AutoConfigEnabled(revision),
 				catalog.Controllers.Select(c => (c.Type, c.Number)), catalog.Devices.Where(d => d.Loaded).Select(d => d.Number),
-				catalog.Devices.GroupBy(d => d.Number).ToDictionary(g => g.Key, g => g.First().FileName), catalog.Devices.Where(d => !d.Loaded).Select(d => d.Number));
+				catalog.Devices.GroupBy(d => d.Number).ToDictionary(g => g.Key, g => g.First().FileName), catalog.Devices.Where(d => !d.Loaded).Select(d => d.Number),
+				catalog.EquivalentDevices);
 		}
 
 		/// <summary>
@@ -515,16 +516,19 @@ namespace VisualPinball.Engine.DOF.Player
 			public readonly HashSet<int> IniDevices;
 			/// <summary>The N of the ones it skips, such as one without colours.</summary>
 			public readonly HashSet<int> SkippedDevices;
+			/// <summary>The devices the cabinet file's LedWiz equivalents stand for, through which DOF fires their ini files; null if unknown.</summary>
+			public readonly HashSet<int> CabinetDevices;
 			private readonly IReadOnlyDictionary<int, string> _files;
 
 			public BoardUse(bool hasCabinet, bool autoConfig, IEnumerable<(string Type, int Number)> cabinetBoards, IEnumerable<int> iniDevices,
-				IReadOnlyDictionary<int, string> files = null, IEnumerable<int> skipped = null)
+				IReadOnlyDictionary<int, string> files = null, IEnumerable<int> skipped = null, IEnumerable<int> cabinetDevices = null)
 			{
 				HasCabinet = hasCabinet;
 				AutoConfig = autoConfig;
 				CabinetBoards = new HashSet<(string, int)>(cabinetBoards);
 				IniDevices = new HashSet<int>(iniDevices);
 				SkippedDevices = new HashSet<int>(skipped ?? Enumerable.Empty<int>());
+				CabinetDevices = cabinetDevices == null ? null : new HashSet<int>(cabinetDevices);
 				_files = files ?? new Dictionary<int, string>();
 			}
 
@@ -564,6 +568,13 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			var named = use.HasCabinet ? use.Names(type, device) : false;
 			if (named == true) {
+				// DOF fires an ini file through the LedWiz equivalent of its number, which a board the cabinet file names gets
+				// from the cabinet file alone: an import adds the one DOF would (DofImporter), one made before didn't
+				if (device > 0 && use.CabinetDevices != null && use.IniDevices.Contains(device) && !use.CabinetDevices.Contains(device)) {
+					return ($"Named by your cabinet file, but nothing connects it to {use.FileOf(device)}, so games don't drive it. "
+						+ (ConnectedOnImport(type) ? "Import your configuration again and VPE connects them." : "Your cabinet file needs a LedWiz equivalent for it."),
+						PluginInfoTone.Warning);
+				}
 				return ("Set up by your cabinet file", PluginInfoTone.Good);
 			}
 			if (named == null && !use.AutoConfig) {
@@ -592,6 +603,9 @@ namespace VisualPinball.Engine.DOF.Player
 				? $"Set up by DOF, and games drive it with {files[0]} if that is its unit"
 				: $"Set up by DOF, and games drive it with the one of {string.Join(", ", files)} of its unit", PluginInfoTone.Good);
 		}
+
+		// The boards an import connects to the ini file of their number where the cabinet file names them without (DofImporter).
+		private static bool ConnectedOnImport(string type) => type == "LedWiz" || type == "PacLed64" || type == "PacUIO" || type == "PacDrive";
 
 		// The ini devices a board can be: its own number, or the ones of its type where only the board knows its unit number.
 		private static (int From, int To) IniRange(string type, int device)

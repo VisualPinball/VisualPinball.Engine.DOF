@@ -1588,6 +1588,16 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			// only a Pinscape knows its unit
 			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(true, false, new[] { ("Pinscape", 1) }, 51)),
 				Is.EqualTo(("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral)));
+
+			// named, but no LedWiz equivalent connects it to its ini file: games don't drive it
+			var files = new Dictionary<int, string> { [1] = "directoutputconfig.ini" };
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new int[0])),
+				Is.EqualTo(("Named by your cabinet file, but nothing connects it to directoutputconfig.ini, so games don't drive it. Import your configuration again and VPE connects them.",
+					PluginInfoTone.Warning)));
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new[] { 1 })),
+				Is.EqualTo(("Set up by your cabinet file", PluginInfoTone.Good)));
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new int[0], files, null, new int[0])).Tone,
+				Is.EqualTo(PluginInfoTone.Good), "without an ini file, nothing would drive it either way");
 		}
 
 		[Test]

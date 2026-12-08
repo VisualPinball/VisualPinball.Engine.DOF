@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -193,6 +194,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 						SetSerialPorts(config, serialOverrides, staging, report, false);
 					}
 				}
+				ConnectNamedBoards(config, staging, report);
 				ResolveShapes(config);
 				Analyse(config, WindowsPortNames, report);
 				if (report.HasErrors) {
@@ -585,6 +587,121 @@ namespace VisualPinball.Engine.DOF.Configuration
 		#region Classification
 
 		/// <summary>The files of one configuration, by role. Paths point into staging or into the previous revision.</summary>
+		/// <summary>
+		/// Connects the boards the cabinet file names to the ini files of their numbers where nothing in it does. DOF fires an
+		/// ini device through the LedWiz equivalent of its number, and its own setup adds one only for a board it finds that the
+		/// cabinet file doesn't name, so the ini file of a named board without one drives nothing. Done as DOF's own setup does
+		/// it, for the boards whose number and outputs the cabinet file alone gives: LedWiz, PacDrive, PacLed64 and PacUIO. A
+		/// board any toy of the cabinet file already uses, or a device an equivalent already stands for, stays as it is.
+		/// </summary>
+		private static void ConnectNamedBoards(ConfigSet config, string staging, DofImportReport report)
+		{
+			if (config.Cabinet?.Xml?.Root == null || config.Inis.Count == 0) {
+				return;
+			}
+			var xml = new XDocument(config.Cabinet.Xml);
+			var root = xml.Root;
+			var toys = DofXml.FirstChild(root, "Toys");
+			var devices = new HashSet<int>(DofCatalog.CabinetDevices(xml));
+			var toyNames = new HashSet<string>((toys?.Elements() ?? Enumerable.Empty<XElement>()).Select(t => DofXml.Value(t, "Name")).Where(n => n != null), StringComparer.Ordinal);
+			// what the toys drive, by output names such as "LedWiz 01.05" or "LedWiz 01\LedWiz 01.05"
+			var used = (toys?.Descendants() ?? Enumerable.Empty<XElement>()).Where(e => !e.HasElements).Select(e => e.Value.Trim()).ToList();
+			var connected = false;
+			foreach (var controller in DofCatalog.CabinetControllers(xml)) {
+				var board = NamedBoard(controller);
+				if (board == null) {
+					continue;
+				}
+				var (device, name, outputs, nested, toyName) = board.Value;
+				if (!config.Inis.TryGetValue(device, out var ini) || devices.Contains(device) || toyNames.Contains(toyName)
+					|| used.Any(u => u.StartsWith(name + ".", StringComparison.Ordinal) || u.StartsWith(name + "\\", StringComparison.Ordinal))) {
+					continue;
+				}
+				var ns = root.Name.Namespace;
+				if (toys == null) {
+					toys = new XElement(ns + "Toys");
+					root.Add(toys);
+				}
+				var equivalent = new XElement(ns + "Outputs");
+				for (var i = 1; i <= outputs; i++) {
+					var output = name + "." + i.ToString("00", CultureInfo.InvariantCulture);
+					equivalent.Add(new XElement(ns + "LedWizEquivalentOutput",
+						new XElement(ns + "OutputName", nested ? name + "\\" + output : output),
+						new XElement(ns + "LedWizEquivalentOutputNumber", i.ToString(CultureInfo.InvariantCulture))));
+				}
+				toys.Add(new XElement(ns + "LedWizEquivalent", new XElement(ns + "Name", toyName),
+					new XElement(ns + "LedWizNumber", device.ToString(CultureInfo.InvariantCulture)), equivalent));
+				devices.Add(device);
+				toyNames.Add(toyName);
+				connected = true;
+				report.Info(DofReportTopic.General, $"The cabinet file names {name} without connecting it to {ini.Name}, so VPE connected them, as DOF does for a board it sets up itself.");
+			}
+			if (!connected) {
+				return;
+			}
+			var path = Path.Combine(staging, config.Cabinet.Name);
+			DofXml.Save(xml, path);
+			config.Cabinet = new ConfigFile { Path = path, Name = config.Cabinet.Name, Origin = config.Cabinet.Origin, Xml = xml };
+		}
+
+		/// <summary>
+		/// A board of the cabinet file DOF's own setup would connect to an ini device, as it does: the device, the board's
+		/// name, its outputs, whether an output is named with the board's name in front, and the equivalent's name. Null for
+		/// another board, or one whose number or outputs only the board knows, such as a Pinscape.
+		/// </summary>
+		private static (int Device, string Name, int Outputs, bool Nested, string ToyName)? NamedBoard(XElement controller)
+		{
+			int device, outputs;
+			string fallback;
+			var nested = true;
+			var suffix = " Equivalent";
+			switch (DofXml.LiteralName(controller)) {
+				case "LedWiz":
+					// as libdof reads them: a LedWiz's Number element, a Pac board's Id attribute
+					device = NumberOf(DofXml.Value(controller, "Number"));
+					if (device < 1 || device > 16) {
+						return null;
+					}
+					fallback = "LedWiz " + device.ToString("00", CultureInfo.InvariantCulture);
+					outputs = 32;
+					break;
+				case "PacLed64": {
+					var id = NumberOf(controller.Attribute("Id")?.Value);
+					if (id < 1 || id > 4) {
+						return null;
+					}
+					device = id - 1 + 20;
+					fallback = "PacLed64 " + id.ToString(CultureInfo.InvariantCulture);
+					outputs = 64;
+					suffix = " Equivalent 1";
+					break;
+				}
+				case "PacUIO": {
+					var id = NumberOf(controller.Attribute("Id")?.Value);
+					if (id < 0 || id > 1) {
+						return null;
+					}
+					device = id + 27;
+					fallback = "PacUIO " + id.ToString(CultureInfo.InvariantCulture);
+					outputs = 96;
+					suffix = " Equivalent 1";
+					break;
+				}
+				case "PacDrive":
+					device = 19;
+					fallback = "PacDrive";
+					outputs = 16;
+					nested = false;
+					break;
+				default:
+					return null;
+			}
+			var name = DofXml.ControllerName(controller) ?? fallback;
+			return (device, name, outputs, nested, name + suffix);
+		}
+
+		private static int NumberOf(string text) => int.TryParse(text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : -1;
+
 		/// <summary>
 		/// Leaves the cabinet files and the global config out of a download. The Config Tool's zip brings the ini files and
 		/// what they use, such as shapes and table mappings; which boards DOF drives, and how, is the cabinet's and the global
