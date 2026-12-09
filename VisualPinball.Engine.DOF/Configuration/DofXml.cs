@@ -195,7 +195,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// place in the document; in a file tinyxml2 reads differently, which VPE doesn't change, a first text of white space
 		/// counts as one, so what shows a board's status rather warns.
 		/// </summary>
-		internal static bool StartsWithReferencedSpace(XElement element)
+		internal static bool StartsWithReferencedSpace(XElement element, bool whenUnsure = true)
 		{
 			var file = element.Document?.Annotation<AmbiguousWhitespace>();
 			if (file == null) {
@@ -206,9 +206,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 			// as bytes, as the file has it
 			var name = Bytes.GetString(Encoding.UTF8.GetBytes(LiteralQualifiedName(element)));
 			if (at < 1 || at + name.Length > xml.Length || string.CompareOrdinal(xml, at, name, 0, name.Length) != 0) {
-				// a file read differently (StartTags null), which nothing changes: one that may, so a status rather warns
+				// a file read differently (StartTags null), which nothing changes: one that may, so a status rather warns,
+				// unless the caller would rather not
 				var first = element.Nodes().FirstOrDefault(n => !(n is XComment));
-				return first is XText space && !(space is XCData) && space.Value.All(IsCSpace);
+				return whenUnsure && first is XText space && !(space is XCData) && space.Value.All(IsCSpace);
 			}
 			// past the start tag, outside of quoted attribute values
 			var i = at;
@@ -379,7 +380,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		public static bool AutoConfigEnabled(XElement cabinet)
 		{
-			var text = Text(FirstChild(cabinet, "AutoConfigEnabled"));
+			// a space written as a reference first is text to tinyxml2, which then isn't "true"; where VPE can't tell it from
+			// one written out, it goes by what it reads
+			var element = FirstChild(cabinet, "AutoConfigEnabled");
+			if (element != null && StartsWithReferencedSpace(element, false)) {
+				return false;
+			}
+			var text = Text(element);
 			if (text == null) {
 				return true;
 			}
@@ -469,6 +476,16 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// Whether libdof loads a LedWiz equivalent (<c>LedWizEquivalentOutput::FromXml</c>): it drops one where an output's
 		/// number is there but no number to <c>std::stoi</c>.
 		/// </summary>
+		/// <summary>
+		/// The device a LedWiz equivalent stands for, as libdof reads its number (<c>std::stoi</c>); -1 where it reads none,
+		/// such as a space written as a reference first.
+		/// </summary>
+		internal static int EquivalentDevice(XElement equivalent)
+		{
+			var number = FirstChild(equivalent, "LedWizNumber");
+			return number == null || StartsWithReferencedSpace(number) ? -1 : StoiNumber(Text(number));
+		}
+
 		internal static bool LoadsEquivalent(XElement equivalent)
 		{
 			// a number that starts with a space libdof reads as its text (StartsWithReferencedSpace) is none to std::stoi
@@ -554,9 +571,33 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// Whether an output name is one of a board's, by the board's name, as libdof finds it: <c>name.NN</c>, <c>name\...</c>
 		/// or <c>name/...</c>.
 		/// </summary>
-		internal static bool IsOutputOf(string output, string board)
-			=> output.StartsWith(board + ".", StringComparison.Ordinal) || output.StartsWith(board + "\\", StringComparison.Ordinal)
-				|| output.StartsWith(board + "/", StringComparison.Ordinal);
+		/// <summary>
+		/// The board an output name of a toy finds an output on, as libdof finds it (<c>CabinetOutputList::GetByName</c>): a
+		/// board's name in front, before a slash or backslash, only says where to look, and the output is the board's name
+		/// and its number after it. Null for none.
+		/// </summary>
+		internal static string OutputBoard(string output, IReadOnlyList<string> boards)
+		{
+			if (output == null) {
+				return null;
+			}
+			// libdof's StringExtensions::Split drops empty parts
+			var parts = output.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+			string name;
+			if (parts.Length != 2) {
+				name = output;
+			} else if (boards.Contains(parts[0])) {
+				name = parts[1];
+			} else {
+				return null;
+			}
+			var dot = name.Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+			if (dot.Length == 2 && boards.Contains(dot[0]) && IsWholeNumber(dot[1])) {
+				return dot[0];
+			}
+			// by the names of the boards' outputs, which are the board's name and the number
+			return boards.FirstOrDefault(b => name.StartsWith(b + ".", StringComparison.Ordinal) && IsWholeNumber(name.Substring(b.Length + 1)));
+		}
 
 		/// <summary>
 		/// What a cabinet's toys name to find what they drive, each with the toy, as libdof reads it (<see cref="Text"/>): their

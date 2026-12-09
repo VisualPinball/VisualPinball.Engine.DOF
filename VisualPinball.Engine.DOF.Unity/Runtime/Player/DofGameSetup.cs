@@ -175,7 +175,8 @@ namespace VisualPinball.Engine.DOF.Player
 				if (!File.Exists(cabinetFile)) {
 					return true;
 				}
-				var cabinet = Load(cabinetFile)?.Root;
+				// read as the import reads it, which knows a space written as a reference from one written out
+				var cabinet = DofXml.Load(cabinetFile)?.Root;
 				if (cabinet == null || DofXml.LiteralName(cabinet) != "Cabinet") {
 					return true;
 				}

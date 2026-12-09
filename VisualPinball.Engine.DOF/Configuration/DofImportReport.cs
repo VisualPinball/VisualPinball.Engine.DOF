@@ -61,8 +61,16 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		public bool Accepted => Revision != null;
 
-		/// <summary>Whether the serial ports given were set in the cabinet file, those of the boards that have one.</summary>
-		public bool SerialPortsApplied { get; internal set; }
+		/// <summary>
+		/// Whether the serial ports given were set in the cabinet file, those of the boards that have one, of the revision
+		/// the import published; false where it published none.
+		/// </summary>
+		public bool SerialPortsApplied {
+			get => Accepted && _serialPortsApplied;
+			internal set => _serialPortsApplied = value;
+		}
+
+		private bool _serialPortsApplied;
 
 		/// <summary>The first error, the reason the import was rejected; null if it was accepted.</summary>
 		public string RejectionReason

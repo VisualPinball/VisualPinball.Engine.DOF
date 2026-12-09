@@ -879,6 +879,11 @@ namespace VisualPinball.Engine.DOF.Configuration
 				return dofsName == null || !Toys(cabinet).Any(t => DofXml.Text(DofXml.FirstChild(t, "Name")) == dofsName);
 			}
 			if (users.Count == 1 && IsDofsOwnEquivalent(users[0], controller, cabinet)) {
+				// another toy's output named after the equivalent, which VPE describes as one to a toy, keeps it
+				var equivalentName = DofXml.Text(DofXml.FirstChild(users[0], "Name"));
+				if (equivalentName != null && DofXml.ToyOutputs(cabinet).Any(r => r.Toy != users[0] && r.Output == equivalentName)) {
+					return false;
+				}
 				equivalent = users[0];
 				return true;
 			}
