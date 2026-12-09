@@ -225,13 +225,16 @@ namespace VisualPinball.Engine.DOF.Configuration
 						}
 						// The elements as libdof finds them, by the names as written: a default namespace changes nothing.
 						var toyOutputs = xml.Root == null ? new List<string>() : DofXml.ToyOutputs(xml.Root).Select(o => o.Output).ToList();
+						var boardNames = CabinetControllers(xml).Select(DofXml.BoardName).ToList();
+						// each output by the board libdof finds it on
+						var usedBoards = new HashSet<string>(toyOutputs.Select(o => DofXml.OutputBoard(o, boardNames)).Where(b => b != null), StringComparer.Ordinal);
 						foreach (var controller in CabinetControllers(xml)) {
 							var type = DofXml.LiteralName(controller);
 							var portElement = DofXml.SerialPortElement(type);
 							var serial = portElement != null && !(type == "PinOne" && DofXml.Value(controller, portElement) == "HID");
 							var number = DofXml.BoardNumber(controller);
 							var board = DofXml.BoardName(controller);
-							var used = toyOutputs.Any(o => DofXml.IsOutputOf(o, board));
+							var used = usedBoards.Contains(board);
 							cabinetControllers.Add(new DofCatalogController(type, DofXml.ControllerName(controller), DofXml.SerialPortOf(controller), serial, Math.Max(number, 0),
 								used, DofImporter.LeftToDof(controller, xml.Root, out _), DofImporter.Connectable(controller, xml.Root), DofImporter.DeviceOf(controller)));
 						}
@@ -319,7 +322,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			return (DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>())
 				.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent" && DofXml.LoadsEquivalent(t))
 				// as libdof reads it: the first text, by std::stoi
-				.Select(t => DofXml.StoiNumber(DofXml.Text(DofXml.FirstChild(t, "LedWizNumber"))))
+				.Select(DofXml.EquivalentDevice)
 				.Where(d => d >= 0)
 				.Distinct()
 				.OrderBy(d => d)
@@ -345,15 +348,10 @@ namespace VisualPinball.Engine.DOF.Configuration
 				int.TryParse(DofXml.Value(toy, "Height"), out var height);
 				strips[name] = new DofCatalogStrip(name, Math.Max(0, width), Math.Max(0, height), DofXml.Value(toy, "LedStripArrangement")?.Trim());
 			}
-			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent")) {
-				if (!int.TryParse(DofXml.Value(toy, "LedWizNumber"), out var device)) {
-					continue;
-				}
-				foreach (var output in DofXml.Children(DofXml.FirstChild(toy, "Outputs"), "LedWizEquivalentOutput")) {
-					if (int.TryParse(DofXml.Value(output, "LedWizEquivalentOutputNumber"), out var number) && number > 0 && number <= MaxCabinetOutput
-						&& strips.TryGetValue(DofXml.Value(output, "OutputName")?.Trim() ?? "", out var strip)) {
-						result[(device, number)] = strip;
-					}
+			foreach (var (device, number, output) in EquivalentOutputs(toys)) {
+				// the first output of a number is the one libdof drives
+				if (!result.ContainsKey((device, number)) && strips.TryGetValue(DofXml.Value(output, "OutputName")?.Trim() ?? "", out var strip)) {
+					result[(device, number)] = strip;
 				}
 			}
 			return result;
@@ -365,13 +363,25 @@ namespace VisualPinball.Engine.DOF.Configuration
 			if (xml.Root == null || DofXml.LiteralName(xml.Root) != "Cabinet") {
 				yield break;
 			}
-			foreach (var toy in DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>()) {
-				if (DofXml.LiteralName(toy) != "LedWizEquivalent" || !int.TryParse(DofXml.Value(toy, "LedWizNumber"), out var device)) {
+			foreach (var (device, number, _) in EquivalentOutputs(DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>())) {
+				yield return (device, number);
+			}
+		}
+
+		/// <summary>
+		/// The outputs of the LedWiz equivalents libdof loads (<see cref="CabinetDevices"/>), with their device and output
+		/// numbers read as it reads them (<c>std::stoi</c>).
+		/// </summary>
+		private static IEnumerable<(int Device, int Number, System.Xml.Linq.XElement Output)> EquivalentOutputs(IEnumerable<System.Xml.Linq.XElement> toys)
+		{
+			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent" && DofXml.LoadsEquivalent(t))) {
+				var device = DofXml.EquivalentDevice(toy);
+				if (device < 0) {
 					continue;
 				}
 				foreach (var output in DofXml.Children(DofXml.FirstChild(toy, "Outputs"), "LedWizEquivalentOutput")) {
-					if (int.TryParse(DofXml.Value(output, "LedWizEquivalentOutputNumber"), out var number) && number > 0 && number <= MaxCabinetOutput) {
-						yield return (device, number);
+					if (DofXml.Stoi(DofXml.Text(DofXml.FirstChild(output, "LedWizEquivalentOutputNumber")), out var number) && number > 0 && number <= MaxCabinetOutput) {
+						yield return (device, number, output);
 					}
 				}
 			}

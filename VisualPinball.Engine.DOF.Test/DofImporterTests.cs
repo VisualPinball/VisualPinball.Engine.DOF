@@ -359,6 +359,11 @@ namespace VisualPinball.Engine.DOF.Test
 			const string schedule = "<ScheduledSettings><ScheduledSetting><Name>Night</Name></ScheduledSetting></ScheduledSettings>";
 			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32) + custom + "</Toys>" + schedule), Is.Empty);
 			Assert.That(HandedOver(ledWiz + schedule), Is.Empty, "also a board whose equivalent DOF adds itself");
+			// nor one whose equivalent another toy's output is named after
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32) + custom.Replace("<OutputName>Strip<", "<OutputName>LedWiz 01 Equivalent<") + "</Toys>"), Is.Empty);
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32) + custom + "</Toys>"), Is.EqualTo(new[] { "LedWiz 01" }));
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32) + "<LedStrip><Name>Strip</Name><OutputControllerName>LedWiz 01 Equivalent</OutputControllerName></LedStrip></Toys>"),
+				Is.EqualTo(new[] { "LedWiz 01" }), "a controller of that name is no output");
 			Assert.That(HandedOver(ledWiz + "<Toys>" + strip + OwnEquivalent("LedWiz 01", 1, 32) + custom + "</Toys>"), Is.EqualTo(new[] { "LedWiz 01" }), "without a schedule, which libdof reads only from the file");
 
 			// a file that declares a prefix for its own namespace, which saved again may put it on an element libdof then
@@ -743,6 +748,77 @@ namespace VisualPinball.Engine.DOF.Test
 			// named as the cabinet names it, all three outputs on the board, so it can be given triggers
 			Assert.That(device.Ports[3], Is.EqualTo("Undercab"));
 			Assert.That(device.PortCount, Is.EqualTo(6));
+		}
+
+		[Test]
+		public void ReadsTheEquivalentsNumbersAsLibdofDoes()
+		{
+			// std::stoi reads 30 from 30old, for the device and its strip's ports alike
+			var cabinet = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Cabinet><Name>Test</Name><OutputControllers /><Toys>"
+				+ "<LedStrip><Name>Undercab</Name><Width>1</Width><Height>60</Height></LedStrip>"
+				+ "<LedWizEquivalent><Name>LedWizEquivalent 30</Name><LedWizNumber>30old</LedWizNumber><Outputs>"
+				+ "<LedWizEquivalentOutput><OutputName>Undercab</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>"
+				+ "</Outputs></LedWizEquivalent></Toys></Cabinet>\r\n";
+			Accepted(_importer.Import(Folder("Strip", ("Config/cabinet.xml", cabinet), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			var device = DofCatalog.Load(_store.Active).Devices.Single();
+			Assert.That(device.RgbPorts, Is.EqualTo(new[] { 4 }));
+			Assert.That(device.Ports[3], Is.EqualTo("Undercab"));
+
+			// the first output of a number is the one libdof drives, also where another reads as the same number
+			var twice = cabinet.Replace("</LedStrip>", "</LedStrip><LedStrip><Name>Other</Name><Width>2</Width><Height>8</Height></LedStrip>")
+				.Replace("</Outputs>", "<LedWizEquivalentOutput><OutputName>Other</OutputName><LedWizEquivalentOutputNumber>4old</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs>");
+			Accepted(_importer.Import(Folder("Twice", ("Config/cabinet.xml", twice), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().Ports[3], Is.EqualTo("Undercab"));
+
+			// a space written as a reference before the number is none to std::stoi, so libdof drops the equivalent
+			var path = Path.Combine(_dir, "space.xml");
+			File.WriteAllText(path, cabinet.Replace("<LedWizNumber>30old<", "<LedWizNumber>&#32;<!-- note -->30old<"));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(path)), Is.Empty);
+		}
+
+		[Test]
+		public void FindsTheBoardAnOutputIsOnAsLibdofDoes()
+		{
+			var boards = new[] { "Outer", "Left", "My.Board" };
+			// a board in front only says where to look
+			Assert.That(DofXml.OutputBoard("Outer/Left.01", boards), Is.EqualTo("Left"));
+			Assert.That(DofXml.OutputBoard("Left\\Left.01", boards), Is.EqualTo("Left"));
+			Assert.That(DofXml.OutputBoard("Left.01", boards), Is.EqualTo("Left"));
+			Assert.That(DofXml.OutputBoard("Left//Left.01", boards), Is.EqualTo("Left"), "libdof drops empty parts");
+			Assert.That(DofXml.OutputBoard("My.Board.05", boards), Is.EqualTo("My.Board"), "by its outputs' names");
+			Assert.That(DofXml.OutputBoard("Nope/Left.01", boards), Is.Null, "nothing where the board in front isn't one");
+			Assert.That(DofXml.OutputBoard("Left.x", boards), Is.Null);
+
+			// so the catalog says which board a toy uses
+			var cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><OutputControllers><LedWiz><Name>Outer</Name><Number>1</Number></LedWiz>"
+				+ "<LedWiz><Name>Left</Name><Number>2</Number></LedWiz></OutputControllers>"
+				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>Outer/Left.01</OutputName></Shaker></Toys></Cabinet>\r\n";
+			Accepted(_importer.Import(Folder("outer", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			var used = DofCatalog.Load(_store.Active).Controllers.ToDictionary(c => c.Name, c => c.UsedByToys);
+			Assert.That(used, Is.EqualTo(new Dictionary<string, bool> { ["Outer"] = false, ["Left"] = true }));
+		}
+
+		[Test]
+		public void ReadsAutoConfigOffWhereItsTextStartsWithAReferencedSpace()
+		{
+			var path = Path.Combine(_dir, "auto.xml");
+			File.WriteAllText(path, "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>&#32;</AutoConfigEnabled></Cabinet>\r\n");
+			Assert.That(DofXml.AutoConfigEnabled(DofXml.Load(path).Root), Is.False, "a space to tinyxml2, which isn't true");
+			File.WriteAllText(path, "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled> </AutoConfigEnabled></Cabinet>\r\n");
+			Assert.That(DofXml.AutoConfigEnabled(DofXml.Load(path).Root), Is.True, "white space written out is no text");
+			// where VPE reads the file differently and can't tell, by what it reads
+			File.WriteAllBytes(path, Encoding.Latin1.GetBytes("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\r\n<Cabinet><Name>T\u00e9st</Name>"
+				+ "<AutoConfigEnabled xml:space=\"preserve\"> <![CDATA[true]]></AutoConfigEnabled></Cabinet>\r\n"));
+			Assert.That(DofXml.AutoConfigEnabled(DofXml.Load(path).Root), Is.True);
+		}
+
+		[Test]
+		public void SaysNoSerialPortsWereAppliedWhereNothingWasPublished()
+		{
+			var report = new DofImportReport { SerialPortsApplied = true };
+			Assert.That(report.SerialPortsApplied, Is.False);
+			report.Revision = "r";
+			Assert.That(report.SerialPortsApplied, Is.True);
 		}
 
 		[Test]
