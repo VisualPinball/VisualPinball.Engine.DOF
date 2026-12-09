@@ -187,9 +187,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (report.HasErrors) {
 					return report;
 				}
+				// a cabinet file the import brings may be one of an older setup: what DOF sets up itself is left to DOF
+				if (config.Cabinet != null && config.Cabinets.Contains(config.Cabinet)) {
+					HandOverBoards(config, staging, report, false);
+				}
 				if (serialOverrides != null && serialOverrides.Count > 0) {
 					if (config.Cabinet == null) {
-						report.Warning(DofReportTopic.General, "The configuration has no cabinet file, so your serial ports were not applied.");
+						report.Warning(DofReportTopic.General, "DOF sets up all your boards itself, so no board needs your serial ports and they were not applied.");
 					} else {
 						SetSerialPorts(config, serialOverrides, staging, report, false);
 					}
@@ -226,7 +230,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 		public DofImportReport ApplySerialOverrides(IReadOnlyDictionary<string, string> ports)
 		{
 			var report = new DofImportReport();
-			var active = _store.Active;
+			// held until Write copied its files, and written over it only
+			using var lease = _store.AcquireForReading();
+			var active = lease?.Revision;
 			if (active == null) {
 				report.Error("No DOF configuration is imported.");
 				return report;
@@ -236,7 +242,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			try {
 				var config = Read(active);
 				if (config.Cabinet == null) {
-					report.Error("The DOF configuration has no cabinet file, so it has no serial ports to set.");
+					report.Error("DOF sets up all your boards itself, so there are no serial ports to set.");
 					return report;
 				}
 				if (!SetSerialPorts(config, ports, staging, report, true)) {
@@ -245,7 +251,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				ResolveShapes(config);
 				Analyse(config, WindowsPortNames, report);
 				if (!report.HasErrors) {
-					Write(config, report);
+					Write(config, report, retained: lease, expectedActive: active.Id);
 				}
 				return report;
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is DofException) {
@@ -256,7 +262,104 @@ namespace VisualPinball.Engine.DOF.Configuration
 			}
 		}
 
+		/// <summary>
+		/// Leaves the boards DOF sets up itself to DOF, in a new revision made from the active one, and turns DOF's own setup on
+		/// (see <see cref="HandOverBoards"/>). What only the cabinet file sets up, such as LED strips, stays.
+		/// </summary>
+		/// <param name="expectedRevision">The revision the user agreed to change; null for the active one, whichever it is.</param>
+		public DofImportReport LeaveBoardsToDof(string expectedRevision = null)
+		{
+			var report = new DofImportReport();
+			// held until Write copied its files, and written over it only
+			using var lease = _store.AcquireForReading();
+			var active = lease?.Revision;
+			if (active == null) {
+				report.Error("No DOF configuration is imported.");
+				return report;
+			}
+			if (expectedRevision != null && active.Id != expectedRevision) {
+				report.Error(ChangedMeanwhile);
+				return report;
+			}
+			report.Origin = "boards left to DOF";
+			var staging = _store.CreateStaging();
+			try {
+				var config = Read(active);
+				if (config.Cabinet == null) {
+					report.Error("DOF already sets up all your boards itself.");
+					return report;
+				}
+				var file = config.Cabinet.Name;
+				if (!RewritesAlike(config.Cabinet.Xml)) {
+					report.Error(AmbiguousWhitespace(file));
+					return report;
+				}
+				var handover = HandOverBoards(config, staging, report, true);
+				var connected = ConnectNamedBoards(config, staging, report);
+				if (handover?.Changes != true && !connected) {
+					report.Error($"DOF already sets up every board it can itself; the others need {file}.");
+					return report;
+				}
+				ResolveShapes(config);
+				Analyse(config, WindowsPortNames, report);
+				if (!report.HasErrors) {
+					Write(config, report, retained: lease, expectedActive: active.Id);
+				}
+				return report;
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is DofException || e is FormatException) {
+				report.Error($"Writing the configuration failed: {e.Message}");
+				return report;
+			} finally {
+				DofConfigStore.TryDelete(staging);
+			}
+		}
+
+		/// <summary>
+		/// What <see cref="LeaveBoardsToDof"/> would change in a cabinet file alone, without a global config; nothing for a file
+		/// that is no cabinet.
+		/// </summary>
+		public static DofBoardHandover PlanLeavingBoardsToDof(string cabinetFile)
+			=> Plan(DofXml.Load(cabinetFile), true) ?? DofBoardHandover.None;
+
+		/// <summary>What <see cref="LeaveBoardsToDof"/> would change in a revision; nothing without a cabinet file.</summary>
+		public static DofBoardHandover PlanLeavingBoardsToDof(DofRevision revision)
+		{
+			var config = Read(revision);
+			if (config.Cabinet == null) {
+				return DofBoardHandover.None;
+			}
+			var plan = PlanFor(config, true) ?? DofBoardHandover.None;
+			// and what it then connects, in the file as it becomes, as LeaveBoardsToDof does
+			if (plan.RemovesCabinet || config.Inis.Count == 0) {
+				return plan;
+			}
+			if (!ReadsAsDof(config.Cabinet.Xml)) {
+				return plan;
+			}
+			var cabinet = new XDocument(plan.Changes ? plan.Cabinet : config.Cabinet.Xml);
+			var connected = Connect(cabinet, config.Inis);
+			return plan.Connecting(connected.Select(c => c.Board).ToList(), connected.Select(c => (c.Type, c.Number)).ToList());
+		}
+
+		/// <summary>
+		/// What leaving the boards to DOF makes of a configuration's cabinet file (<see cref="Plan"/>), which it keeps where the
+		/// global config names more than that file; null for a file that is no cabinet.
+		/// </summary>
+		private static DofBoardHandover PlanFor(ConfigSet config, bool turnOnAutoConfig)
+		{
+			var plan = Plan(config.Cabinet?.Xml, turnOnAutoConfig);
+			return plan != null && plan.RemovesCabinet && !NamesOnlyTheCabinet(config) ? plan.KeepingTheCabinet() : plan;
+		}
+
 		private const string Stopped = "The import was stopped.";
+
+		private static string AmbiguousWhitespace(string file)
+			=> $"{file} has white space, an encoding or a namespace prefix that DOF reads differently from VPE, such as &#32;, a tab in an attribute or an encoding other than UTF-8, so VPE leaves it as it is.";
+
+		// Whether VPE can write a cabinet file again for DOF to read it as before.
+		private static bool RewritesAlike(XDocument cabinet) => !DofXml.HasAmbiguousWhitespace(cabinet) && !PrefixesItsOwnNamespace(cabinet);
+
+		private const string ChangedMeanwhile = "The configuration changed meanwhile, so this one was not used. Look at it again, then try again.";
 
 		/// <summary>
 		/// Sets the serial port of the cabinet's controllers in a copy of the cabinet file in the staging folder. Strict, a
@@ -264,7 +367,17 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		private static bool SetSerialPorts(ConfigSet config, IReadOnlyDictionary<string, string> ports, string staging, DofImportReport report, bool strict)
 		{
+			// written again, its white space or an element's prefix would read differently to DOF
+			if (!RewritesAlike(config.Cabinet.Xml)) {
+				if (strict) {
+					report.Error(AmbiguousWhitespace(config.Cabinet.Name));
+				} else {
+					report.Warning(DofReportTopic.General, AmbiguousWhitespace(config.Cabinet.Name) + " Your serial ports were not applied.");
+				}
+				return false;
+			}
 			var xml = new XDocument(config.Cabinet.Xml);
+			var applied = 0;
 			// Found as libdof finds them, by the names as written (DofXml.FirstChild).
 			var controllers = DofXml.FirstChild(xml.Root, "OutputControllers")?.Elements().ToList() ?? new List<XElement>();
 			foreach (var pair in ports) {
@@ -273,7 +386,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				string problem = null;
 				string element = null;
 				if (controller == null) {
-					problem = $"The cabinet has no controller named \"{pair.Key}\".";
+					problem = $"{config.Cabinet.Name} sets up no board named \"{pair.Key}\".";
 				} else if ((element = DofXml.SerialPortElement(DofXml.LiteralName(controller))) == null) {
 					problem = $"{pair.Key} is a {DofXml.LiteralName(controller)}, which has no serial port.";
 				} else if (string.IsNullOrWhiteSpace(pair.Value) || pair.Value.Any(c => c < 32 || c >= 128)) {
@@ -289,6 +402,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				}
 				var current = DofXml.Value(controller, element);
 				report.Info(DofReportTopic.General, string.IsNullOrEmpty(current) ? $"{pair.Key} uses {pair.Value}." : $"{pair.Key} uses {pair.Value} instead of {current}.");
+				applied++;
 				// The element libdof reads, in the controller's namespace when there is none yet.
 				var port = DofXml.FirstChild(controller, element);
 				if (port != null) {
@@ -300,6 +414,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var path = Path.Combine(staging, config.Cabinet.Name);
 			DofXml.Save(xml, path);
 			config.Cabinet = new ConfigFile { Path = path, Name = config.Cabinet.Name, Origin = config.Cabinet.Name, Xml = xml };
+			report.SerialPortsApplied = applied > 0;
 			return true;
 		}
 
@@ -586,7 +701,6 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		#region Classification
 
-		/// <summary>The files of one configuration, by role. Paths point into staging or into the previous revision.</summary>
 		/// <summary>
 		/// Connects the boards the cabinet file names to the ini files of their numbers where nothing in it does. DOF fires an
 		/// ini device through the LedWiz equivalent of its number, and its own setup adds one only for a board it finds that the
@@ -594,27 +708,43 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// it, for the boards whose number and outputs the cabinet file alone gives: LedWiz, PacDrive, PacLed64 and PacUIO. A
 		/// board any toy of the cabinet file already uses, or a device an equivalent already stands for, stays as it is.
 		/// </summary>
-		private static void ConnectNamedBoards(ConfigSet config, string staging, DofImportReport report)
+		/// <returns>Whether it connected any.</returns>
+		private static bool ConnectNamedBoards(ConfigSet config, string staging, DofImportReport report)
 		{
-			if (config.Cabinet?.Xml?.Root == null || config.Inis.Count == 0) {
-				return;
+			if (config.Cabinet?.Xml?.Root == null || config.Inis.Count == 0 || !ReadsAsDof(config.Cabinet.Xml)) {
+				return false;
 			}
 			var xml = new XDocument(config.Cabinet.Xml);
+			var connected = Connect(xml, config.Inis);
+			foreach (var (name, ini, _, _) in connected) {
+				report.Info(DofReportTopic.General, $"{config.Cabinet.Name} names {name} without connecting it to {ini}, so VPE connected them, as DOF does for a board it sets up itself.");
+			}
+			if (connected.Count == 0) {
+				return false;
+			}
+			var path = Path.Combine(staging, config.Cabinet.Name);
+			DofXml.Save(xml, path);
+			config.Cabinet = new ConfigFile { Path = path, Name = config.Cabinet.Name, Origin = config.Cabinet.Origin, Xml = xml };
+			return true;
+		}
+
+		/// <summary>
+		/// Adds the equivalents that connect the boards of a cabinet file to their ini files (<see cref="ConnectNamedBoards"/>)
+		/// to it: the boards, by name, with the ini file of each.
+		/// </summary>
+		private static List<(string Board, string Ini, string Type, int Number)> Connect(XDocument xml, IReadOnlyDictionary<int, ConfigFile> inis)
+		{
 			var root = xml.Root;
 			var toys = DofXml.FirstChild(root, "Toys");
 			var devices = new HashSet<int>(DofCatalog.CabinetDevices(xml));
-			var toyNames = new HashSet<string>((toys?.Elements() ?? Enumerable.Empty<XElement>()).Select(t => DofXml.Value(t, "Name")).Where(n => n != null), StringComparer.Ordinal);
-			// what the toys drive, by their output names (OutputName, OutputNameRed, ...) such as "LedWiz 01.05" or "LedWiz 01\LedWiz 01.05"
-			var used = (toys?.Descendants() ?? Enumerable.Empty<XElement>()).Where(e => !e.HasElements && e.Name.LocalName.StartsWith("OutputName", StringComparison.Ordinal)).Select(e => e.Value.Trim()).ToList();
-			var connected = false;
-			foreach (var controller in DofCatalog.CabinetControllers(xml)) {
-				var board = NamedBoard(controller);
-				if (board == null) {
+			var connected = new List<(string, string, string, int)>();
+			foreach (var controller in DofCatalog.CabinetControllers(xml).ToList()) {
+				// against the file as it becomes: an equivalent added for one board takes its name for the next
+				if (!Connectable(controller, root)) {
 					continue;
 				}
-				var (device, name, outputs, nested, toyName) = board.Value;
-				if (!config.Inis.TryGetValue(device, out var ini) || devices.Contains(device) || toyNames.Contains(toyName)
-					|| used.Any(u => u.StartsWith(name + ".", StringComparison.Ordinal) || u.StartsWith(name + "\\", StringComparison.Ordinal))) {
+				var (device, name, outputs, nested, toyName) = NamedBoard(controller).Value;
+				if (!inis.TryGetValue(device, out var ini) || devices.Contains(device)) {
 					continue;
 				}
 				var ns = root.Name.Namespace;
@@ -632,16 +762,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 				toys.Add(new XElement(ns + "LedWizEquivalent", new XElement(ns + "Name", toyName),
 					new XElement(ns + "LedWizNumber", device.ToString(CultureInfo.InvariantCulture)), equivalent));
 				devices.Add(device);
-				toyNames.Add(toyName);
-				connected = true;
-				report.Info(DofReportTopic.General, $"The cabinet file names {name} without connecting it to {ini.Name}, so VPE connected them, as DOF does for a board it sets up itself.");
+				connected.Add((name, ini.Name, DofXml.LiteralName(controller), Math.Max(DofXml.BoardNumber(controller), 0)));
 			}
-			if (!connected) {
-				return;
-			}
-			var path = Path.Combine(staging, config.Cabinet.Name);
-			DofXml.Save(xml, path);
-			config.Cabinet = new ConfigFile { Path = path, Name = config.Cabinet.Name, Origin = config.Cabinet.Origin, Xml = xml };
+			return connected;
 		}
 
 		/// <summary>
@@ -652,55 +775,358 @@ namespace VisualPinball.Engine.DOF.Configuration
 		private static (int Device, string Name, int Outputs, bool Nested, string ToyName)? NamedBoard(XElement controller)
 		{
 			int device, outputs;
-			string fallback;
 			var nested = true;
 			var suffix = " Equivalent";
 			switch (DofXml.LiteralName(controller)) {
 				case "LedWiz":
-					// as libdof reads them: a LedWiz's Number element, a Pac board's Id attribute
-					device = NumberOf(DofXml.Value(controller, "Number"));
+					device = DofXml.BoardNumber(controller);
 					if (device < 1 || device > 16) {
 						return null;
 					}
-					fallback = "LedWiz " + device.ToString("00", CultureInfo.InvariantCulture);
 					outputs = 32;
 					break;
 				case "PacLed64": {
-					var id = NumberOf(controller.Attribute("Id")?.Value);
+					var id = DofXml.BoardNumber(controller);
 					if (id < 1 || id > 4) {
 						return null;
 					}
 					device = id - 1 + 20;
-					fallback = "PacLed64 " + id.ToString(CultureInfo.InvariantCulture);
 					outputs = 64;
 					suffix = " Equivalent 1";
 					break;
 				}
 				case "PacUIO": {
-					var id = NumberOf(controller.Attribute("Id")?.Value);
+					var id = DofXml.BoardNumber(controller);
 					if (id < 0 || id > 1) {
 						return null;
 					}
 					device = id + 27;
-					fallback = "PacUIO " + id.ToString(CultureInfo.InvariantCulture);
 					outputs = 96;
 					suffix = " Equivalent 1";
 					break;
 				}
 				case "PacDrive":
 					device = 19;
-					fallback = "PacDrive";
 					outputs = 16;
 					nested = false;
 					break;
 				default:
 					return null;
 			}
-			var name = DofXml.ControllerName(controller) ?? fallback;
+			var name = DofXml.BoardName(controller);
 			return (device, name, outputs, nested, name + suffix);
 		}
 
-		private static int NumberOf(string text) => int.TryParse(text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : -1;
+		// The boards DOF's own setup finds and sets up. libdof skips one the cabinet file names, so naming one with nothing
+		// else keeps DOF from setting it up, and connecting it to the ini file of its number.
+		// The controller types libdof loads from a cabinet file (OutputControllerList::CreateController).
+		private static readonly HashSet<string> KnownTypes = new HashSet<string>(StringComparer.Ordinal) {
+			"NullOutputController", "Pinscape", "PinscapePico", "LedWiz", "DudesCab", "UMXController", "PacLed64", "PacDrive", "PacUIO",
+			"FT245RBitbangController", "TeensyStripController", "WemosD1MPStripController", "PinControl", "PinOne", "ArtNet",
+		};
+
+		private static readonly HashSet<string> SetUpByDof = new HashSet<string>(StringComparer.Ordinal) {
+			"DudesCab", "LedWiz", "PacDrive", "PacLed64", "PacUIO", "Pinscape", "PinscapePico",
+		};
+
+		/// <summary>
+		/// Whether DOF sets up a board of a cabinet file the same way once the file no longer names it: a board DOF sets up
+		/// itself (<see cref="NamesOnly"/>) that no toy uses, or only the LedWiz equivalent DOF would add itself, which then
+		/// goes with it. DOF then names it itself, such as <c>LedWiz 01</c>, so no toy may name it so either, and no other
+		/// board may have that name, which keeps DOF from adding it.
+		/// </summary>
+		/// <param name="equivalent">DOF's own equivalent of the board in the cabinet file, or null.</param>
+		internal static bool LeftToDof(XElement controller, XElement cabinet, out XElement equivalent)
+		{
+			equivalent = null;
+			if (!NamesOnly(controller)) {
+				return false;
+			}
+			// an LED strip, also one DOF makes itself for a board it finds, takes the brightness schedule the cabinet file
+			// sets by the device of the first equivalent libdof has, which DOF setting up a board itself may change
+			if (DofXml.FirstChild(cabinet, "ScheduledSettings")?.Elements().Any() == true) {
+				return false;
+			}
+			// a number libdof doesn't take keeps it from loading the board at all: the import says so as long as it is named
+			if (!TakesNumber(controller)) {
+				return false;
+			}
+			var name = DofXml.BoardName(controller);
+			var own = DofXml.DefaultBoardName(controller);
+			if (DofCatalog.CabinetControllers(cabinet.Document).Any(other => other != controller && DofXml.BoardName(other) == own)) {
+				return false;
+			}
+			// a board of the same name takes its outputs where they are named by it, which DOF's own names don't
+			if (SharesItsName(controller, cabinet)) {
+				return false;
+			}
+			// another board of its type and number that stays keeps DOF from setting the unit up itself; libdof has one
+			// PacDrive, whatever its id
+			var type = DofXml.LiteralName(controller);
+			var number = DofXml.BoardNumber(controller);
+			if (DofCatalog.CabinetControllers(cabinet.Document).Any(other => other != controller && DofXml.LiteralName(other) == type
+				&& (type == "PacDrive" || DofXml.BoardNumber(other) == number))) {
+				return false;
+			}
+			if (!ReadsAsDof(cabinet.Document)) {
+				return false;
+			}
+			var users = DofXml.ToyReferences(cabinet).Where(r => DofXml.References(r.Value, name) || DofXml.References(r.Value, own))
+				.Select(r => r.Toy).Distinct().ToList();
+			if (users.Count == 0) {
+				// DOF adds no equivalent of its own where a toy has its name: VPE connects the board while the file names it
+				var dofsName = OwnEquivalentName(controller);
+				return dofsName == null || !Toys(cabinet).Any(t => DofXml.Text(DofXml.FirstChild(t, "Name")) == dofsName);
+			}
+			if (users.Count == 1 && IsDofsOwnEquivalent(users[0], controller, cabinet)) {
+				equivalent = users[0];
+				return true;
+			}
+			return false;
+		}
+
+		/// <summary>Whether libdof takes the number of a board it sets up itself: one it reads, in the range of its type.</summary>
+		private static bool TakesNumber(XElement controller)
+		{
+			var number = DofXml.BoardNumber(controller);
+			switch (DofXml.LiteralName(controller)) {
+				case "PacDrive": return true;
+				case "PacUIO": return number >= 0 && number <= 1;
+				case "PacLed64": return number >= 1 && number <= 4;
+				case "DudesCab": return number >= 1 && number <= 5;
+				default: return number >= 1 && number <= 16;
+			}
+		}
+
+		/// <summary>
+		/// Whether a controller of a cabinet file is a board DOF sets up itself, of which the cabinet file says nothing DOF's own
+		/// setup doesn't: its name and number at most, no setting such as <c>MinCommandIntervalMs</c>.
+		/// </summary>
+		private static bool NamesOnly(XElement controller)
+		{
+			if (!SetUpByDof.Contains(DofXml.LiteralName(controller))) {
+				return false;
+			}
+			if (controller.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name.LocalName != "Name" && a.Name.LocalName != "Id")) {
+				return false;
+			}
+			return controller.Elements().All(e => DofXml.LiteralName(e) == "Name" || DofXml.LiteralName(e) == "Number");
+		}
+
+		/// <summary>
+		/// What leaving the boards to DOF makes of a cabinet file: takes out the boards DOF sets up the same way itself
+		/// (<see cref="LeftToDof"/>). What only a cabinet file sets up stays, such as LED strips, settings and curves; without
+		/// any of it, there is nothing left to keep. A cabinet file that turns DOF's own setup off keeps its boards, unless the
+		/// setup is to be turned on.
+		/// </summary>
+		/// <returns>Null for a file that is no cabinet.</returns>
+		private static DofBoardHandover Plan(XDocument cabinet, bool turnOnAutoConfig)
+		{
+			if (cabinet?.Root == null || DofXml.LiteralName(cabinet.Root) != "Cabinet") {
+				return null;
+			}
+			if (!ReadsAsDof(cabinet)) {
+				return DofBoardHandover.None;
+			}
+			var xml = new XDocument(cabinet);
+			var root = xml.Root;
+			var turnedOn = false;
+			if (!DofXml.AutoConfigEnabled(root)) {
+				if (!turnOnAutoConfig) {
+					return DofBoardHandover.None;
+				}
+				foreach (var element in root.Elements().Where(e => DofXml.LiteralName(e) == "AutoConfigEnabled").ToList()) {
+					element.Remove();
+				}
+				turnedOn = true;
+			}
+			var released = new List<string>();
+			foreach (var controller in DofCatalog.CabinetControllers(xml).ToList()) {
+				if (!LeftToDof(controller, root, out var equivalent)) {
+					continue;
+				}
+				equivalent?.Remove();
+				controller.Remove();
+				released.Add(DofXml.BoardName(controller));
+			}
+			// libdof reads nothing else that is not a list: the name, and AutoConfigEnabled, which is on now
+			var empty = root.Elements().All(e => DofXml.LiteralName(e) == "Name" || DofXml.LiteralName(e) == "AutoConfigEnabled" || !e.HasElements);
+			var kept = DofCatalog.CabinetControllers(xml).Select(DofXml.BoardName).ToList();
+			return new DofBoardHandover(released, turnedOn, empty, kept, xml);
+		}
+
+		/// <summary>
+		/// Whether a toy is the LedWiz equivalent DOF's own setup adds for a board it sets up itself, as <see cref="NamedBoard"/>
+		/// tells it: for its device, nothing but the board's outputs on their own numbers, and the only one of that device and
+		/// of that name, so DOF adds it again.
+		/// </summary>
+		private static bool IsDofsOwnEquivalent(XElement toy, XElement controller, XElement root)
+		{
+			var board = NamedBoard(controller);
+			if (board == null || DofXml.LiteralName(toy) != "LedWizEquivalent") {
+				return false;
+			}
+			var (device, name, outputs, _, _) = board.Value;
+			if (DofXml.StoiNumber(DofXml.Text(DofXml.FirstChild(toy, "LedWizNumber"))) != device
+				|| toy.Elements().Any(e => DofXml.LiteralName(e) != "Name" && DofXml.LiteralName(e) != "LedWizNumber" && DofXml.LiteralName(e) != "Outputs")) {
+				return false;
+			}
+			// all of the board's outputs, each on its own number once, as DOF maps them: one it leaves out stays dark here
+			var mapped = new HashSet<int>();
+			foreach (var output in DofXml.FirstChild(toy, "Outputs")?.Elements() ?? Enumerable.Empty<XElement>()) {
+				if (DofXml.LiteralName(output) != "LedWizEquivalentOutput"
+					|| output.Elements().Any(e => DofXml.LiteralName(e) != "OutputName" && DofXml.LiteralName(e) != "LedWizEquivalentOutputNumber")) {
+					return false;
+				}
+				// as libdof reads them: the first text, the number by std::stoi
+				var number = DofXml.StoiNumber(DofXml.Text(DofXml.FirstChild(output, "LedWizEquivalentOutputNumber")));
+				var own = name + "." + number.ToString("00", CultureInfo.InvariantCulture);
+				var outputName = DofXml.Text(DofXml.FirstChild(output, "OutputName"));
+				if (number < 1 || number > outputs || !mapped.Add(number)
+					|| (outputName != own && outputName != name + "\\" + own && outputName != name + "/" + own)) {
+					return false;
+				}
+			}
+			if (mapped.Count != outputs) {
+				return false;
+			}
+			// DOF adds its own only where no equivalent of the device, and no toy of the name it gives its own, is left
+			var dofsName = OwnEquivalentName(controller);
+			return !Toys(root).Any(other => other != toy
+				&& ((DofXml.LiteralName(other) == "LedWizEquivalent" && DofXml.StoiNumber(DofXml.Text(DofXml.FirstChild(other, "LedWizNumber"))) == device)
+					|| DofXml.Text(DofXml.FirstChild(other, "Name")) == dofsName));
+		}
+
+		/// <summary>The name DOF's own setup gives the LedWiz equivalent it adds for a board, such as <c>LedWiz 01 Equivalent</c>.</summary>
+		private static string OwnEquivalentName(XElement controller)
+		{
+			var board = NamedBoard(controller);
+			if (board == null) {
+				return null;
+			}
+			// the suffix of its type, after the name DOF gives the board itself
+			return DofXml.DefaultBoardName(controller) + board.Value.ToyName.Substring(board.Value.Name.Length);
+		}
+
+		private static IEnumerable<XElement> Toys(XElement cabinet) => DofXml.FirstChild(cabinet, "Toys")?.Elements() ?? Enumerable.Empty<XElement>();
+
+		/// <summary>
+		/// Whether VPE connects a board of a cabinet file to the ini file of its device where nothing does, as DOF's own setup
+		/// would (<see cref="ConnectNamedBoards"/>): a board whose number and outputs the cabinet file gives, that no toy uses,
+		/// and whose equivalent's name no toy has.
+		/// </summary>
+		internal static bool Connectable(XElement controller, XElement cabinet)
+		{
+			var board = NamedBoard(controller);
+			if (board == null || !ReadsAsDof(cabinet.Document)) {
+				return false;
+			}
+			var (_, name, _, _, toyName) = board.Value;
+			// where another board has the same name, libdof finds the first of them by what its equivalent names
+			return !Toys(cabinet).Any(t => DofXml.Text(DofXml.FirstChild(t, "Name")) == toyName) && !DofXml.ToyReferences(cabinet).Any(r => DofXml.References(r.Value, name))
+				&& !SharesItsName(controller, cabinet);
+		}
+
+		// Whether another board libdof loads has the name libdof gives this one.
+		private static bool SharesItsName(XElement controller, XElement cabinet)
+		{
+			var name = DofXml.BoardName(controller);
+			// libdof loads a board of a type it knows, except one it sets up itself with a number not of its type
+			return DofCatalog.CabinetControllers(cabinet.Document).Any(other => other != controller && KnownTypes.Contains(DofXml.LiteralName(other))
+				&& (!SetUpByDof.Contains(DofXml.LiteralName(other)) || TakesNumber(other)) && DofXml.BoardName(other) == name);
+		}
+
+		/// <summary>
+		/// Whether VPE reads a cabinet file as libdof does, as far as changing its boards goes, which it leaves alone otherwise:
+		/// not where tinyxml2 may read it differently (<see cref="DofXml.HasAmbiguousWhitespace"/>), nor where a
+		/// board's name has a slash, which makes what an output name finds depend on the other boards' names.
+		/// </summary>
+		internal static bool ReadsAsDof(XDocument cabinet)
+			=> !DofXml.HasAmbiguousWhitespace(cabinet)
+				&& !DofCatalog.CabinetControllers(cabinet).Any(c => DofXml.BoardName(c).IndexOfAny(new[] { '\\', '/' }) >= 0)
+				&& !PrefixesItsOwnNamespace(cabinet);
+
+		// Whether a file declares a prefix for a namespace its elements are in: saved again, an element may get that prefix,
+		// which libdof then doesn't find it by.
+		private static bool PrefixesItsOwnNamespace(XDocument cabinet)
+		{
+			var used = new HashSet<XNamespace>(cabinet.Descendants().Select(e => e.Name.Namespace));
+			return cabinet.Descendants().Attributes().Any(a => a.Name.Namespace == XNamespace.Xmlns && used.Contains(XNamespace.Get(a.Value)));
+		}
+
+		/// <summary>The ini device DOF fires a board of a cabinet file through, as <see cref="ConnectNamedBoards"/> connects it; 0 for none.</summary>
+		internal static int DeviceOf(XElement controller) => NamedBoard(controller)?.Device ?? 0;
+
+		/// <summary>
+		/// Leaves the boards DOF sets up itself to DOF (see <see cref="Plan"/>): the configuration keeps a copy of its cabinet
+		/// file without them in the staging folder, or no cabinet file when nothing is left in it, and then a global config that
+		/// names none.
+		/// </summary>
+		/// <param name="turnOnAutoConfig">Whether DOF's own setup is turned on where the cabinet file turns it off.</param>
+		/// <returns>What changed; null for a cabinet file libdof doesn't read as one.</returns>
+		private static DofBoardHandover HandOverBoards(ConfigSet config, string staging, DofImportReport report, bool turnOnAutoConfig)
+		{
+			var plan = PlanFor(config, turnOnAutoConfig);
+			if (plan == null || !plan.Changes) {
+				return plan;
+			}
+			var file = config.Cabinet.Name;
+			if (plan.TurnsOnAutoConfig) {
+				report.Info(DofReportTopic.General, $"DOF sets up the boards it finds itself again, which {file} had turned off.");
+			}
+			foreach (var board in plan.Boards) {
+				report.Info(DofReportTopic.General, $"DOF sets up {board} itself when it finds it, so {file} no longer names it.");
+			}
+			// a global config that names more than this file, or another one, keeps it (PlanFor): what it names is checked as it is
+			if (plan.RemovesCabinet) {
+				config.Cabinet = null;
+				var global = config.GlobalConfig?.Xml;
+				var patterns = global?.Root?.Elements().Where(e => DofXml.LiteralName(e) == "CabinetConfigFilePattern").ToList();
+				if (patterns != null && patterns.Count > 0) {
+					var without = new XDocument(global);
+					foreach (var element in without.Root.Elements().Where(e => DofXml.LiteralName(e) == "CabinetConfigFilePattern").ToList()) {
+						element.Remove();
+					}
+					var path = Path.Combine(staging, DofGlobalConfig.FileName);
+					DofXml.Save(without, path);
+					config.GlobalConfig = new ConfigFile { Path = path, Name = config.GlobalConfig.Name, Origin = config.GlobalConfig.Origin, Xml = without };
+				}
+				report.Info(DofReportTopic.General, $"DOF sets up all your boards itself, so the configuration keeps no {file}.");
+			} else {
+				var path = Path.Combine(staging, file);
+				DofXml.Save(plan.Cabinet, path);
+				config.Cabinet = new ConfigFile { Path = path, Name = file, Origin = config.Cabinet.Origin, Xml = plan.Cabinet };
+			}
+			return plan;
+		}
+
+		/// <summary>
+		/// Whether every cabinet file pattern of the global config, if any, matches the configuration's cabinet file alone: each
+		/// one, as they all go when it does.
+		/// </summary>
+		private static bool NamesOnlyTheCabinet(ConfigSet config)
+		{
+			foreach (var element in DofXml.Children(config.GlobalConfig?.Xml?.Root, "CabinetConfigFilePattern")) {
+				var pattern = element.Value.Trim();
+				if (pattern.Length == 0) {
+					continue;
+				}
+				var resolved = PatternMatches(config, pattern);
+				if (resolved.Count != 1 || !resolved[0].Equals(config.Cabinet.Name, StringComparison.OrdinalIgnoreCase)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		/// <summary>The files of the configuration a global config's file pattern matches, as libdof resolves it.</summary>
+		private static List<string> PatternMatches(ConfigSet config, string pattern)
+		{
+			var filePart = DofGlobalConfig.FilePartOf(pattern);
+			return filePart == null || filePart.IndexOfAny(new[] { '{', '}' }) >= 0
+				? new List<string>()
+				: ConfigDirNames(config).Where(n => DofGlobalConfig.Matches(filePart, n)).ToList();
+		}
 
 		/// <summary>
 		/// Leaves the cabinet files and the global config out of a download. The Config Tool's zip brings the ini files and
@@ -720,7 +1146,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			set.Cabinet = null;
 			set.GlobalConfig = null;
 			report.Warning(DofReportTopic.Files, $"Left out of the download from {origin}: {string.Join(", ", left)}. "
-				+ "A download brings the ini files and what they use; your cabinet file and global config stay as they are.");
+				+ "A download brings the ini files and what they use; how your boards are set up stays as it is.");
 		}
 
 		private sealed class ConfigSet
@@ -731,6 +1157,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			/// <summary>The cabinet files of an import, of which <see cref="SelectCabinet"/> picks <see cref="Cabinet"/>.</summary>
 			public readonly List<ConfigFile> Cabinets = new List<ConfigFile>();
 			public ConfigFile Cabinet;
+			/// <summary>Whether <see cref="SelectCabinet"/> picked none of the cabinet files the import brought or the merge kept.</summary>
+			public bool SkippedCabinets;
 			public ConfigFile TableMappings;
 			public ConfigFile Shapes;
 			public ConfigFile ShapesBitmap;
@@ -1033,12 +1461,13 @@ namespace VisualPinball.Engine.DOF.Configuration
 				? new List<ConfigFile>()
 				: candidates.Where(f => DofGlobalConfig.Matches(pattern, f.Name)).ToList();
 			if (matching.Count > 1) {
-				report.Error($"The global config's cabinet pattern \"{pattern}\" matches several cabinet files ({string.Join(", ", matching.Select(f => f.Origin))}); DOF would take whichever it lists first. Name the cabinet file in the global config.");
+				report.Error($"The global config's \"{pattern}\" matches several files that set up boards ({string.Join(", ", matching.Select(f => f.Origin))}); DOF would take whichever it lists first. Name one file in the global config.");
 			}
 			set.Cabinet = matching.Count == 1 ? matching[0] : null;
+			set.SkippedCabinets = set.Cabinet == null && candidates.Count > 0;
 			var skipped = set.Cabinets.Where(f => f != set.Cabinet).Select(f => f.Origin).ToList();
 			if (skipped.Count > 0 && matching.Count <= 1) {
-				report.Info(DofReportTopic.Files, $"Skipped {string.Join(", ", skipped)}: the global config's cabinet file is \"{pattern}\".");
+				report.Info(DofReportTopic.Files, $"Skipped {string.Join(", ", skipped)}: the global config sets up your boards with \"{pattern}\".");
 			}
 		}
 
@@ -1106,7 +1535,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 					// a folder with only the cabinet is the common case: it can still be added to the active configuration
 					report.Error("The import has no DOF ini file (directoutputconfig.ini or directoutputconfigN.ini), so DOF would have nothing to do."
 						+ (hasActive && imported.Cabinets.Count == 1
-							? $" To add its cabinet file to the active configuration, import {imported.Cabinets[0].Origin} itself instead of the folder."
+							? $" To add {imported.Cabinets[0].Origin} to the active configuration, import it alone instead of the folder."
 							: ""));
 				}
 				return imported;
@@ -1185,7 +1614,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				.Where(n => !config.Inis.Values.Any(f => string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase)))
 				.ToList();
 			if (old.HasCabinet && config.Cabinet == null) {
-				dropped.Add("its cabinet file");
+				dropped.Add(old.CabinetFile ?? "its Cabinet.xml");
 			}
 			if (dropped.Count == 0) {
 				return null;
@@ -1263,26 +1692,31 @@ namespace VisualPinball.Engine.DOF.Configuration
 						// Resolved as libdof resolves it, against the files the merge ends with: a cabinet kept from the previous
 						// import is not the one asked for when the global config names, or matches, another file.
 						var filePart = DofGlobalConfig.FilePartOf(pattern);
-						var resolved = filePart == null || filePart.IndexOfAny(new[] { '{', '}' }) >= 0
-							? new List<string>()
-							: ConfigDirNames(config).Where(n => DofGlobalConfig.Matches(filePart, n)).ToList();
+						var resolved = PatternMatches(config, pattern);
 						var matches = config.Cabinet != null && resolved.Count == 1 && resolved[0].Equals(config.Cabinet.Name, StringComparison.OrdinalIgnoreCase);
-						report.Info(DofReportTopic.Relocation, matches
-							? $"Cabinet file \"{pattern}\" is {config.Cabinet.Name} of this configuration."
-							: $"Cabinet file \"{pattern}\" is not part of this configuration.");
-						if (!matches) {
-							// Without its cabinet DOF would configure whatever is connected, or use another cabinet, neither of which
-							// is what this configuration describes. Only a configuration that names no cabinet gets auto-configuration.
-							report.Error(resolved.Count > 1
-								? $"The global config's cabinet file \"{pattern}\" matches several files of the configuration ({string.Join(", ", resolved)}); DOF would take whichever it lists first. Name the cabinet file in the global config."
-								: resolved.Count == 1 && config.Cabinet != null
-									? $"The global config's cabinet file \"{pattern}\" is {resolved[0]}, but the configuration's cabinet is {config.Cabinet.Name}. Import the cabinet file with it."
-									: resolved.Count == 1
-										? $"The global config's cabinet file \"{pattern}\" is {resolved[0]}, which is not a cabinet file."
-										: config.Cabinet == null
-											? $"The global config names the cabinet file \"{pattern}\", which the configuration does not have. Import the cabinet file with it."
-											: $"The global config names the cabinet file \"{pattern}\", but the configuration's cabinet is {config.Cabinet.Name}. Import the cabinet file with it.");
+						var named = filePart ?? pattern;
+						if (matches) {
+							report.Info(DofReportTopic.Relocation, $"The global config sets up your boards with \"{pattern}\", which is {config.Cabinet.Name} of this configuration.");
+							break;
 						}
+						if (config.Cabinet == null && resolved.Count == 0 && !config.SkippedCabinets) {
+							// As DOF does when the file isn't there: it sets up the boards it finds itself. DOF's installer names one in
+							// the global config whether there is one or not. One the import brings or the merge keeps is no file to drop.
+							report.Info(DofReportTopic.Relocation, $"The global config names {named} for your boards, which the configuration doesn't have, so DOF sets up the boards it finds itself.");
+							break;
+						}
+						// Another file than the configuration's would set up the boards, or none would where the configuration has
+						// one: neither is what this configuration describes.
+						report.Info(DofReportTopic.Relocation, $"The global config sets up your boards with \"{pattern}\", which is not part of this configuration.");
+						report.Error(resolved.Count > 1
+							? $"The global config's \"{pattern}\" matches several files of the configuration ({string.Join(", ", resolved)}); DOF would take whichever it lists first. Name one file in the global config."
+							: resolved.Count == 1 && config.Cabinet != null
+								? $"The global config names {resolved[0]} for your boards, but the configuration's is {config.Cabinet.Name}. Import {resolved[0]} too, or the global config that names {config.Cabinet.Name}."
+								: resolved.Count == 1
+									? $"The global config names {resolved[0]} for your boards, which sets up no boards."
+									: config.Cabinet == null
+										? $"The global config names {named} for your boards, which the configuration doesn't have. Import {named} too."
+										: $"The global config names {named} for your boards, but the configuration's is {config.Cabinet.Name}. Import {named} too, or the global config that names {config.Cabinet.Name}.");
 						break;
 					}
 					case "TableConfigFilePatterns":
@@ -1317,7 +1751,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				AnalyseCabinet(config.Cabinet, windowsPorts, report);
 				var legacy = config.Inis.Values.Any(f => DofIniFile.DeviceOf(f.Name, out var isLegacy) >= 0 && isLegacy);
 				foreach (var device in DofCatalog.CabinetDevices(config.Cabinet.Xml).Where(d => !config.Inis.ContainsKey(d))) {
-					report.Warning(DofReportTopic.General, DofCatalog.CabinetDeviceWithoutIni(device, legacy));
+					report.Warning(DofReportTopic.General, DofCatalog.CabinetDeviceWithoutIni(device, legacy, config.Cabinet.Name));
 				}
 			}
 			foreach (var table in config.TableConfigs.Values) {
@@ -1419,8 +1853,12 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// The lease on the revision the configuration keeps files of, released once they are copied: the revision this one
 		/// replaces is pruned once it is published.
 		/// </param>
+		/// <param name="expectedActive">
+		/// The revision the configuration was made from, which must still be the active one: a configuration another Player
+		/// or a Clear made active meanwhile isn't overwritten. Null for any.
+		/// </param>
 		private void Write(ConfigSet config, DofImportReport report, string replaced = null, int replacedAt = 0, CancellationToken cancellation = default,
-			IDisposable retained = null)
+			IDisposable retained = null, string expectedActive = null)
 		{
 			var revision = _store.CreateRevision();
 			var published = false;
@@ -1494,8 +1932,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 				if (!string.IsNullOrEmpty(report.Origin)) {
 					File.WriteAllText(Path.Combine(revision.BasePath, DofRevision.OriginFile), report.Origin, new UTF8Encoding(false));
 				}
-				if (!_store.Activate(revision, cancellation: cancellation)) {
-					report.Error(Stopped);
+				if (!_store.Activate(revision, expectedActive, cancellation)) {
+					report.Error(cancellation.IsCancellationRequested ? Stopped : ChangedMeanwhile);
 					return;
 				}
 				published = true;

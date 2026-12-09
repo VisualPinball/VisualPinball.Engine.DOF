@@ -67,7 +67,8 @@ namespace VisualPinball.Engine.DOF.Player
 		private int _boundTriggers;
 		// the game's rows, whose ports are compared with the devices DOF sets up once it runs
 		private IReadOnlyList<DofRowSource> _rowSources = Array.Empty<DofRowSource>();
-		private bool _hasCabinet;
+		// the configuration's cabinet file, such as Cabinet.xml; null without one
+		private string _cabinetFile;
 
 		private bool _diagnostics;
 		private string _publishedState;
@@ -105,7 +106,7 @@ namespace VisualPinball.Engine.DOF.Player
 			_ending = false;
 			_revision = _origin = _rom = _romProblem = null;
 			_rowSources = Array.Empty<DofRowSource>();
-			_hasCabinet = false;
+			_cabinetFile = null;
 			_leaseKeys.Clear();
 			_feed = "none";
 			_boundTriggers = 0;
@@ -212,13 +213,13 @@ namespace VisualPinball.Engine.DOF.Player
 				if (_romProblem != null) {
 					_application.Logger.Warn(_romProblem);
 				}
-				_hasCabinet = catalog.HasCabinet;
+				_cabinetFile = catalog.HasCabinet ? catalog.CabinetFile : null;
 				_application.Logger.Info("DOF configuration: " + (catalog.HasCabinet
-					? "a cabinet file sets up the devices"
-					: "no cabinet file, so DOF sets up only the boards it finds") + "; device files: "
+					? $"{catalog.CabinetFile} sets up the boards it names"
+					: "DOF sets up the boards it finds itself") + "; device files: "
 					+ (catalog.Devices.Count == 0 ? "none" : string.Join(", ", catalog.Devices.Select(d => d.FileName))) + ".");
 				foreach (var device in catalog.CabinetDevicesWithoutIni) {
-					_application.Logger.Warn(DofCatalog.CabinetDeviceWithoutIni(device, catalog.LegacyInis));
+					_application.Logger.Warn(DofCatalog.CabinetDeviceWithoutIni(device, catalog.LegacyInis, catalog.CabinetFile));
 				}
 				LogImport(revision);
 				// the rows as the game has them, with what the user changed; read once DOF runs, off this thread
@@ -370,7 +371,7 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			if (devices != null) {
 				_application.Logger.Info("DOF devices: " + (devices.Count == 0 ? "none" : string.Join(", ", devices.Select(d => $"{d.Number} ({d.Count}{(d.Truncated ? "+" : "")} ports)"))) + ".");
-				foreach (var problem in Unreachable(rows, devices, _hasCabinet)) {
+				foreach (var problem in Unreachable(rows, devices, _cabinetFile)) {
 					_application.Logger.Warn(problem);
 				}
 			}
@@ -620,7 +621,7 @@ namespace VisualPinball.Engine.DOF.Player
 		/// Why toys of the game's rows don't fire on the devices DOF set up: a device it has none of, or columns whose ports
 		/// drive nothing on it, such as ports past its last. A toy a column's first port names takes the whole column.
 		/// </summary>
-		internal static IEnumerable<string> Unreachable(IReadOnlyList<DofRowPorts> rows, IReadOnlyList<DofDevicePorts> devices, bool hasCabinet)
+		internal static IEnumerable<string> Unreachable(IReadOnlyList<DofRowPorts> rows, IReadOnlyList<DofDevicePorts> devices, string cabinetFile)
 		{
 			foreach (var row in rows) {
 				if (row.Columns.Count == 0) {
@@ -635,9 +636,9 @@ namespace VisualPinball.Engine.DOF.Player
 				}
 				if (found == null) {
 					yield return $"DOF row {row.Rom} of {row.FileName} puts toys on device {row.Device}, which DOF did not set up, so none of them fire: "
-						+ (hasCabinet
-							? $"neither the cabinet file nor a board DOF found sets up a device {row.Device}."
-							: $"there is no cabinet file, and DOF found no board that is device {row.Device}.");
+						+ (cabinetFile != null
+							? $"neither {cabinetFile} nor a board DOF found sets up a device {row.Device}."
+							: $"DOF found no board that is device {row.Device}.");
 					continue;
 				}
 				var device = found.Value;
@@ -661,7 +662,7 @@ namespace VisualPinball.Engine.DOF.Player
 				yield return $"DOF row {row.Rom} of {row.FileName} puts toys on {Ports(none)} of device {row.Device}, which drive nothing "
 					+ (device.Truncated ? $"(the description of device {row.Device} ends at port {device.Count})" : $"(device {row.Device} goes up to port {device.Count})")
 					+ ", so those toys don't fire"
-					+ (hasCabinet ? "." : ". Without a cabinet file DOF sets up a board with the outputs it has; a cabinet file can give the device more.");
+					+ (cabinetFile != null ? "." : $". DOF set up the board of device {row.Device} with the outputs the board has.");
 			}
 		}
 

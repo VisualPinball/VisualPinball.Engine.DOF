@@ -145,7 +145,7 @@ namespace VisualPinball.Engine.DOF.Player
 				if (dark.State.Written == 0) {
 					// most likely the board of the device isn't there; DOF says so before the gate would open
 					if (devices != null && !devices.Any(d => d.Number == device)) {
-						return (false, NotSettable(devices, dark.HasCabinet, device, port, output));
+						return (false, NotSettable(devices, dark.CabinetFile, device, port, output));
 					}
 					return (false, dark.State.Failed > 0
 						? $"No controller can send the pulse: {Units(dark.Units, "every controller")} failed, so nothing was turned on."
@@ -160,7 +160,7 @@ namespace VisualPinball.Engine.DOF.Player
 						return (false, $"On device {device}, {What(port, output)} names {ToyName(toy)}, which a test can't light.");
 					}
 					return (false, status == DofStatus.InvalidArgument
-						? NotSettable(devices, dark.HasCabinet, device, port, output)
+						? NotSettable(devices, dark.CabinetFile, device, port, output)
 						: $"DOF could not {(isToy ? "light the toy on" : "set")} output {output} of device {device} ({status}).");
 				}
 				if (cancellation.IsCancellationRequested) {
@@ -226,7 +226,7 @@ namespace VisualPinball.Engine.DOF.Player
 				var devices = Devices(native);
 				if (dark.State.Written == 0) {
 					if (devices != null && !devices.Any(d => d.Number == device)) {
-						return (false, NotSettable(devices, dark.HasCabinet, device, values[0].Port, outputs[0]));
+						return (false, NotSettable(devices, dark.CabinetFile, device, values[0].Port, outputs[0]));
 					}
 					return (false, dark.State.Failed > 0
 						? $"No controller can send the test: {Units(dark.Units, "every controller")} failed, so nothing was turned on."
@@ -256,7 +256,7 @@ namespace VisualPinball.Engine.DOF.Player
 						return (false, $"Cancelled: {ToyName(toy)} on output {outputs[0]} of device {device} was to be lit for {Seconds(duration)} s.{lost}");
 					}
 					var asked = $"Requested to light {ToyName(toy)} on output {outputs[0]} of device {device} for {Seconds(duration)} s, in its own colour: "
-						+ "the cabinet names the toy, so a test can't choose its colour";
+						+ $"{dark.CabinetFile ?? "the configuration"} sets the toy up, so a test can't choose its colour";
 					return lit > 0
 						? (true, $"{asked}. {Controllers(lit)} acknowledged the gate opening.{lost}")
 						: (false, $"{asked}, but no controller confirmed writing it.{lost}");
@@ -276,7 +276,7 @@ namespace VisualPinball.Engine.DOF.Player
 						Off();
 						var output = wiring.OutputOf(device, port);
 						return (false, status == DofStatus.InvalidArgument
-							? NotSettable(devices, dark.HasCabinet, device, port, output)
+							? NotSettable(devices, dark.CabinetFile, device, port, output)
 							: $"DOF could not set output {output} of device {device} ({status}).");
 					}
 				}
@@ -344,9 +344,9 @@ namespace VisualPinball.Engine.DOF.Player
 		/// Why DOF can't set a port: it has no such device, the device has fewer ports, or the port drives nothing.
 		/// </summary>
 		/// <param name="devices">The devices DOF set up; null if unknown.</param>
-		/// <param name="hasCabinet">Whether the configuration has a cabinet file, which sets up the devices.</param>
+		/// <param name="cabinetFile">The configuration's cabinet file, which sets up the boards it names; null without one.</param>
 		/// <param name="output">The output the port drives, as the page shows it.</param>
-		internal static string NotSettable(IReadOnlyList<DofDevicePorts> devices, bool hasCabinet, int device, int port, int output)
+		internal static string NotSettable(IReadOnlyList<DofDevicePorts> devices, string cabinetFile, int device, int port, int output)
 		{
 			var what = What(port, output);
 			if (devices == null) {
@@ -361,9 +361,9 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			if (ports == null) {
 				// a cabinet file can let DOF set up the boards it finds as well
-				var setup = hasCabinet
-					? $"the cabinet file sets up no device {device}, and DOF set up none for a board it found{BoardHint(device)}"
-					: $"it found no board that is device {device}{BoardHint(device)}, and without a cabinet file it sets up only the boards it finds";
+				var setup = cabinetFile != null
+					? $"{cabinetFile} sets up no device {device}, and DOF set up none for a board it found{BoardHint(device)}"
+					: $"it found no board that is device {device}{BoardHint(device)}";
 				return $"DOF has no device {device}: {setup}. A game can't fire its outputs either.";
 			}
 			// beyond what DOF describes
@@ -394,7 +394,7 @@ namespace VisualPinball.Engine.DOF.Player
 			Func<string, IDofTestNative> nativeFactory, CancellationToken cancellation)
 			=> Run(store, leases, pluginId, wiring, nativeFactory, confirmTimeout, cancellation, (native, dark) => {
 				var missing = dark.Missing.Count == 0 ? string.Empty
-					: $" The cabinet also names {Units(dark.Missing, null)}, which DOF did not start: {Their(dark.Missing)} outputs may still be on.";
+					: $" {dark.CabinetFile ?? "The configuration"} also sets up {Units(dark.Missing, null)}, which DOF did not start: {Their(dark.Missing)} outputs may still be on.";
 				var confirmed = dark.Applied ? dark.State.Written : 0;
 				if (dark.Applied && dark.State.Settled && dark.State.Failed == 0) {
 					if (confirmed == 0) {
@@ -430,16 +430,16 @@ namespace VisualPinball.Engine.DOF.Player
 			public readonly DofGateState State;
 			public readonly IReadOnlyList<string> Units;
 			public readonly IReadOnlyList<string> Missing;
-			/// <summary>Whether the configuration has a cabinet file, which sets up the devices; without one DOF sets up the boards it finds.</summary>
-			public readonly bool HasCabinet;
+			/// <summary>The configuration's cabinet file, which sets up the boards it names; null without one, when DOF sets up the boards it finds.</summary>
+			public readonly string CabinetFile;
 
-			public Dark(bool applied, DofGateState state, IReadOnlyList<string> units, IReadOnlyList<string> missing, bool hasCabinet)
+			public Dark(bool applied, DofGateState state, IReadOnlyList<string> units, IReadOnlyList<string> missing, string cabinetFile)
 			{
 				Applied = applied;
 				State = state;
 				Units = units ?? Array.Empty<string>();
 				Missing = missing ?? Array.Empty<string>();
-				HasCabinet = hasCabinet;
+				CabinetFile = cabinetFile;
 			}
 		}
 
@@ -500,7 +500,7 @@ namespace VisualPinball.Engine.DOF.Player
 			var missing = NotStarted(native, catalog);
 			var generation = native.SetOutputGate(false);
 			if (generation < 0) {
-				return new Dark(false, default, Array.Empty<string>(), missing, catalog.HasCabinet);
+				return new Dark(false, default, Array.Empty<string>(), missing, catalog.HasCabinet ? catalog.CabinetFile : null);
 			}
 			var watch = Stopwatch.StartNew();
 			var state = native.GetGateState(generation);
@@ -508,7 +508,7 @@ namespace VisualPinball.Engine.DOF.Player
 				state = native.GetGateState(generation);
 			}
 			var units = state.Settled && state.Failed == 0 ? Array.Empty<string>() : native.GetGatePending(generation);
-			return new Dark(true, state, units, missing, catalog.HasCabinet);
+			return new Dark(true, state, units, missing, catalog.HasCabinet ? catalog.CabinetFile : null);
 		}
 
 		/// <summary>

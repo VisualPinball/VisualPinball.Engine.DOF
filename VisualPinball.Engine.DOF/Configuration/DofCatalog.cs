@@ -68,11 +68,31 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// board), as the file gives it; 0 when it doesn't.
 		/// </summary>
 		public int Number { get; }
+		/// <summary>Whether a toy of the cabinet file uses one of its outputs.</summary>
+		public bool UsedByToys { get; }
+		/// <summary>
+		/// Whether DOF sets it up, and connects it to the ini file of its number, once VPE leaves the boards to DOF (see
+		/// <see cref="DofImporter.LeaveBoardsToDof"/>): a board DOF sets up itself that no toy of the cabinet file uses, other
+		/// than the LedWiz equivalent DOF would add itself.
+		/// </summary>
+		public bool LeftToDof { get; }
+		/// <summary>
+		/// Whether VPE connects it to the ini file of its device where nothing does, as DOF's own setup would (see
+		/// <see cref="DofImporter.Connectable"/>): on an import, and when the user lets DOF set up the boards.
+		/// </summary>
+		public bool Connectable { get; }
+		/// <summary>The ini device DOF fires it through when it is connected (<see cref="Connectable"/>); 0 for none.</summary>
+		public int Device { get; }
 
-		internal DofCatalogController(string type, string name, string serialPort, bool usesSerialPort = false, int number = 0)
+		internal DofCatalogController(string type, string name, string serialPort, bool usesSerialPort = false, int number = 0, bool usedByToys = false, bool leftToDof = false,
+			bool connectable = false, int device = 0)
 		{
 			Type = type;
 			Number = number;
+			UsedByToys = usedByToys;
+			LeftToDof = leftToDof;
+			Connectable = connectable;
+			Device = device;
 			Named = name != null;
 			Name = name ?? type;
 			SerialPort = serialPort;
@@ -129,6 +149,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		public bool HasCabinet { get; private set; }
 
+		/// <summary>The name of the cabinet file, such as <c>Cabinet.xml</c>, or null without one.</summary>
+		public string CabinetFile { get; private set; }
+
 		/// <summary>
 		/// The highest output the cabinet file's LedWiz equivalents map, by the ini device they stand for: DOF can drive those
 		/// outputs even where no ini row puts anything on them.
@@ -175,6 +198,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var devices = new List<DofCatalogDevice>();
 			var cabinetControllers = new List<DofCatalogController>();
 			var hasCabinet = false;
+			string cabinetFile = null;
 			var cabinetOutputs = new Dictionary<int, int>();
 			var cabinetStrips = new Dictionary<(int, int), DofCatalogStrip>();
 			var cabinetDevices = new SortedSet<int>();
@@ -195,16 +219,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 				var xml = DofXml.Load(path);
 				switch (DofXml.KindOf(xml)) {
 					case DofXmlKind.Cabinet:
-						hasCabinet |= DofXml.LiteralName(xml.Root) == "Cabinet";
+						if (DofXml.LiteralName(xml.Root) == "Cabinet") {
+							hasCabinet = true;
+							cabinetFile ??= name;
+						}
 						// The elements as libdof finds them, by the names as written: a default namespace changes nothing.
+						var toyOutputs = xml.Root == null ? new List<string>() : DofXml.ToyOutputs(xml.Root).Select(o => o.Output).ToList();
 						foreach (var controller in CabinetControllers(xml)) {
 							var type = DofXml.LiteralName(controller);
 							var portElement = DofXml.SerialPortElement(type);
 							var serial = portElement != null && !(type == "PinOne" && DofXml.Value(controller, portElement) == "HID");
-							// as libdof reads it: a Pac board's Id attribute, the others' Number element
-							var numberText = type.StartsWith("Pac", StringComparison.Ordinal) ? controller.Attribute("Id")?.Value : DofXml.Value(controller, "Number");
-							int.TryParse(numberText?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var number);
-							cabinetControllers.Add(new DofCatalogController(type, DofXml.ControllerName(controller), DofXml.SerialPortOf(controller), serial, number));
+							var number = DofXml.BoardNumber(controller);
+							var board = DofXml.BoardName(controller);
+							var used = toyOutputs.Any(o => DofXml.IsOutputOf(o, board));
+							cabinetControllers.Add(new DofCatalogController(type, DofXml.ControllerName(controller), DofXml.SerialPortOf(controller), serial, Math.Max(number, 0),
+								used, DofImporter.LeftToDof(controller, xml.Root, out _), DofImporter.Connectable(controller, xml.Root), DofImporter.DeviceOf(controller)));
 						}
 						foreach (var (device, output) in LedWizEquivalentOutputs(xml)) {
 							cabinetOutputs[device] = Math.Max(output, cabinetOutputs.TryGetValue(device, out var known) ? known : 0);
@@ -253,6 +282,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var effective = revision.ReadLibdofRows()?.OrderBy(r => r.Device).ToList();
 			return new DofCatalog(revision, devices, effective ?? rows, effective != null, mappings, revision.TableConfigs, cabinetControllers) {
 				HasCabinet = hasCabinet,
+				CabinetFile = cabinetFile,
 				CabinetOutputs = cabinetOutputs,
 				CabinetStrips = cabinetStrips,
 				EquivalentDevices = cabinetDevices.ToList(),
@@ -277,8 +307,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// Why a device the cabinet file sets up drives nothing. Names the file of the configuration's kind: next to ledcontrol
 		/// files a directoutputconfig file would make libdof ignore them all.
 		/// </summary>
-		public static string CabinetDeviceWithoutIni(int device, bool legacy)
-			=> $"The cabinet file sets up device {device}, but no ini file is device {device} ({(legacy ? "ledcontrol" : "directoutputconfig")}{device}.ini), so no toy of device {device} fires.";
+		public static string CabinetDeviceWithoutIni(int device, bool legacy, string cabinetFile)
+			=> $"{cabinetFile ?? "Cabinet.xml"} sets up device {device}, but no ini file is device {device} ({(legacy ? "ledcontrol" : "directoutputconfig")}{device}.ini), so no toy of device {device} fires.";
 
 		/// <summary>The ini devices a cabinet file's LedWiz equivalents stand for, with outputs or without.</summary>
 		internal static IReadOnlyList<int> CabinetDevices(System.Xml.Linq.XDocument xml)
@@ -287,8 +317,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 				return Array.Empty<int>();
 			}
 			return (DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>())
-				.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent")
-				.Select(t => int.TryParse(DofXml.Value(t, "LedWizNumber"), out var device) ? device : -1)
+				.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent" && DofXml.LoadsEquivalent(t))
+				// as libdof reads it: the first text, by std::stoi
+				.Select(t => DofXml.StoiNumber(DofXml.Text(DofXml.FirstChild(t, "LedWizNumber"))))
 				.Where(d => d >= 0)
 				.Distinct()
 				.OrderBy(d => d)
