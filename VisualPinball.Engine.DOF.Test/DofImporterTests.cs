@@ -778,6 +778,14 @@ namespace VisualPinball.Engine.DOF.Test
 				.Replace("</Outputs>", "<LedWizEquivalentOutput><OutputName>Other</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs>");
 			Accepted(_importer.Import(Folder("Comment", ("Config/cabinet.xml", comment), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
 			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().RgbPorts, Is.EqualTo(new[] { 4 }));
+			// a strip's own name read the same way
+			var named = comment.Replace("<LedStrip><Name>Undercab</Name>", "<LedStrip><Name>Undercab<!-- note -->x</Name>");
+			Accepted(_importer.Import(Folder("Named", ("Config/cabinet.xml", named), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().RgbPorts, Is.EqualTo(new[] { 4 }));
+			// compared as written: a strip whose name only reads the same once trimmed is another one
+			var spaced = cabinet.Replace("<LedStrip><Name>Undercab</Name><Width>1</Width>", "<LedStrip><Name>Undercab <!-- note -->x</Name><Width>3</Width><Height>3</Height></LedStrip><LedStrip><Name>Undercab</Name><Width>1</Width>");
+			Accepted(_importer.Import(Folder("Spaced", ("Config/cabinet.xml", spaced), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).CabinetStrips.Values.Single().Width, Is.EqualTo(1));
 			// and only the first equivalent of a device maps it, even one without outputs
 			var first = cabinet.Replace("<LedWizEquivalent>", "<LedWizEquivalent><Name>First</Name><LedWizNumber>30</LedWizNumber><Outputs /></LedWizEquivalent><LedWizEquivalent>");
 			Accepted(_importer.Import(Folder("First", ("Config/cabinet.xml", first), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));

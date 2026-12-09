@@ -2085,6 +2085,7 @@ namespace VisualPinball.Engine.DOF.Player
 			string id, file;
 			DofBoardHandover plan;
 			HashSet<(string, int)> lit;
+			var ftdi = false;
 			using (var lease = store.AcquireForReading()) {
 				var revision = lease?.Revision;
 				if (revision == null) {
@@ -2099,11 +2100,13 @@ namespace VisualPinball.Engine.DOF.Player
 				plan = HandoverOf(revision, catalog);
 				// the boards whose ini file libdof loads: connected to one it skips, a board stays dark
 				lit = new HashSet<(string, int)>(catalog.Controllers.Where(c => FiresALoadedIni(catalog, c)).Select(c => (c.Type, c.Number)));
+				// where the file names one, the game reserves the FTDI chip already
+				ftdi = catalog.Controllers.Any(c => c.Type == "FT245RBitbangController");
 			}
 			var agreed = store.Root + "\n" + id;
 			if (!request.Confirmed) {
 				Volatile.Write(ref _leaveAsked, agreed);
-				return PluginActionResult.Ask(new PluginConfirmation("Let DOF set up your boards?", Handover(plan, file, lit), "Let DOF set them up"));
+				return PluginActionResult.Ask(new PluginConfirmation("Let DOF set up your boards?", Handover(plan, file, lit, ftdi), "Let DOF set them up"));
 			}
 			lock (_storeMove) {
 				// only what the question was about: not a configuration imported since
@@ -2125,7 +2128,7 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>What leaving the boards to DOF changes, as the question says it.</summary>
-		internal static string Handover(DofBoardHandover plan, string file, ISet<(string, int)> lit = null)
+		internal static string Handover(DofBoardHandover plan, string file, ISet<(string, int)> lit = null, bool namesAnFtdiBoard = false)
 		{
 			// the boards it connects whose ini file libdof loads, which the action lights
 			var connected = plan == null ? new List<string>()
@@ -2145,6 +2148,9 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 			if (plan.TurnsOnAutoConfig) {
 				text.Append($"DOF also sets up the other boards it finds, which {file} turns off. ");
+				if (!namesAnFtdiBoard) {
+					text.Append("Those include FT245R relay boards, whose FTDI chip a PinDMD 1 uses too: while PinDMD 1 is on in the DMD plugin, connected or not, DOF then doesn't start. ");
+				}
 			}
 			text.Append(connects);
 			text.Append(plan.RemovesCabinet
