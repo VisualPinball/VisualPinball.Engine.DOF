@@ -604,8 +604,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			var toys = DofXml.FirstChild(root, "Toys");
 			var devices = new HashSet<int>(DofCatalog.CabinetDevices(xml));
 			var toyNames = new HashSet<string>((toys?.Elements() ?? Enumerable.Empty<XElement>()).Select(t => DofXml.Value(t, "Name")).Where(n => n != null), StringComparer.Ordinal);
-			// what the toys drive, by output names such as "LedWiz 01.05" or "LedWiz 01\LedWiz 01.05"
-			var used = (toys?.Descendants() ?? Enumerable.Empty<XElement>()).Where(e => !e.HasElements).Select(e => e.Value.Trim()).ToList();
+			// what the toys drive, by their output names (OutputName, OutputNameRed, ...) such as "LedWiz 01.05" or "LedWiz 01\LedWiz 01.05"
+			var used = (toys?.Descendants() ?? Enumerable.Empty<XElement>()).Where(e => !e.HasElements && e.Name.LocalName.StartsWith("OutputName", StringComparison.Ordinal)).Select(e => e.Value.Trim()).ToList();
 			var connected = false;
 			foreach (var controller in DofCatalog.CabinetControllers(xml)) {
 				var board = NamedBoard(controller);
