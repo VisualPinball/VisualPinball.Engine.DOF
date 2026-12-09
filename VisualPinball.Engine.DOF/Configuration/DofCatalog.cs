@@ -340,7 +340,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 			// by the name as written, as libdof tells its toys apart
 			var strips = new Dictionary<string, DofCatalogStrip>(StringComparer.Ordinal);
 			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedStrip")) {
-				var name = DofXml.Value(toy, "Name")?.Trim();
+				// read as the outputs naming it are, up to a comment, and compared as written
+				var name = DofXml.Text(DofXml.FirstChild(toy, "Name"));
 				if (string.IsNullOrEmpty(name) || strips.ContainsKey(name)) {
 					continue;
 				}
@@ -350,7 +351,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			}
 			foreach (var (device, number, output) in EquivalentOutputs(toys)) {
 				// the name as libdof reads it, up to a comment
-				if (strips.TryGetValue(DofXml.Text(DofXml.FirstChild(output, "OutputName"))?.Trim() ?? "", out var strip)) {
+				if (strips.TryGetValue(DofXml.Text(DofXml.FirstChild(output, "OutputName")) ?? "", out var strip)) {
 					result[(device, number)] = strip;
 				}
 			}

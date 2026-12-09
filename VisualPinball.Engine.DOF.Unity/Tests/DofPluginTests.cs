@@ -1698,6 +1698,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(asked.Confirmation, Is.Not.Null);
 			Assert.That(asked.Confirmation.ConfirmLabel, Is.EqualTo("Let DOF set them up"));
 			Assert.That(asked.Confirmation.Message, Is.EqualTo("DOF also sets up the other boards it finds, which Cabinet.xml turns off. "
+				+ "Those include FT245R relay boards, whose FTDI chip a PinDMD 1 uses too: while PinDMD 1 is on in the DMD plugin, connected or not, DOF then doesn't start. "
 				+ "Cabinet.xml keeps setting up ArtNet 1, and what else only it sets up, such as LED strips. It applies from the next game."));
 			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(active.Id), "asking changes nothing");
 
@@ -1725,6 +1726,9 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml"), Does.Contain("VPE connects Left to its ini file"));
 			// but not to one libdof skips, where it stays dark
 			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml", new HashSet<(string, int)>()), Does.Not.Contain("VPE connects"));
+			// turning DOF's own setup on, it says the FTDI chip a PinDMD 1 shares is then DOF's too, unless the file names one already
+			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml"), Does.Contain("DOF then doesn't start"));
+			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml", null, true), Does.Not.Contain("PinDMD 1"));
 		}
 
 		[Test]
