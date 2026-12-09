@@ -163,6 +163,18 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
+		public void ConnectsABoardWhoseNameOnlyAToyNameStartsWith()
+		{
+			// "Left.Custom" is a toy's name, not an output of the board Left
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>true</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"
+				+ "<Toys><Shaker><Name>Left.Custom</Name><OutputName>LedWiz 02.05</OutputName></Shaker></Toys></Cabinet>\r\n";
+			var report = Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).EquivalentDevices, Is.EqualTo(new[] { 1 }));
+		}
+
+		[Test]
 		public void ConnectsTheBoardsTheCabinetNamesToTheirIniFiles()
 		{
 			// LedWiz 1 named without an equivalent; LedWiz 2 with a toy on one of its outputs; a PacDrive by its default name
