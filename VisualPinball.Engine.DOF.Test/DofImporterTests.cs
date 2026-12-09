@@ -166,25 +166,26 @@ namespace VisualPinball.Engine.DOF.Test
 		public void ConnectsABoardWhoseNameOnlyAToyNameStartsWith()
 		{
 			// "Left.Custom" is a toy's name, not an output of the board Left
-			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>true</AutoConfigEnabled><OutputControllers>"
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
 				+ "<LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"
 				+ "<Toys><Shaker><Name>Left.Custom</Name><OutputName>LedWiz 02.05</OutputName></Shaker></Toys></Cabinet>\r\n";
 			var report = Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
 			Assert.That(DofCatalog.Load(_store.Active).EquivalentDevices, Is.EqualTo(new[] { 1 }));
 		}
 
 		[Test]
 		public void ConnectsTheBoardsTheCabinetNamesToTheirIniFiles()
 		{
-			// LedWiz 1 named without an equivalent; LedWiz 2 with a toy on one of its outputs; a PacDrive by its default name
-			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>true</AutoConfigEnabled><OutputControllers>"
+			// With DOF's own setup off, which keeps the boards in the cabinet file: LedWiz 1 named without an equivalent; LedWiz 2
+			// with a toy on one of its outputs; a PacDrive by its default name
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
 				+ "<LedWiz><Name>Left</Name><Number>1</Number></LedWiz><LedWiz><Number>2</Number></LedWiz><PacDrive /></OutputControllers>"
 				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>LedWiz 02.05</OutputName></Shaker></Toys></Cabinet>\r\n";
 			var report = Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig.ini", MainIni), ("directoutputconfig2.ini", SecondIni),
 				("directoutputconfig19.ini", SecondIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
-			Assert.That(Has(report, DofReportSeverity.Info, "The cabinet file names PacDrive without connecting it to directoutputconfig19.ini"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names Left without connecting it to directoutputconfig.ini, so VPE connected them"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names PacDrive without connecting it to directoutputconfig19.ini"), Is.True, report.ToString());
 			Assert.That(report.ToString(), Does.Not.Contain("names LedWiz 02"), "a toy of the cabinet file uses it already");
 			var revision = _store.Active;
 			Assert.That(DofCatalog.Load(revision).EquivalentDevices, Is.EqualTo(new[] { 1, 19 }));
@@ -199,6 +200,493 @@ namespace VisualPinball.Engine.DOF.Test
 			var again = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig.ini", MainIni))));
 			Assert.That(again.ToString(), Does.Not.Contain("VPE connected"));
 			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")).Root.Element("Toys").Elements("LedWizEquivalent").Count(), Is.EqualTo(2));
+		}
+
+		[Test]
+		public void ConnectsAPacBoardWithAHexadecimalId()
+		{
+			// libdof reads a Pac board's Id as tinyxml2 reads an int attribute, hexadecimal included
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
+				+ "<PacLed64 Id=\" 0x2\" /></OutputControllers></Cabinet>\r\n";
+			var report = Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig21.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names PacLed64 2 without connecting it to directoutputconfig21.ini"), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).EquivalentDevices, Is.EqualTo(new[] { 21 }));
+		}
+
+		[Test]
+		public void ReadsBoardNumbersAsLibdofDoes()
+		{
+			// a Pac board's Id, as the player's libdof reads it: the whole text, decimal or hexadecimal after 0x
+			Assert.That(DofXml.AttributeNumber(" 0x1F "), Is.EqualTo(31));
+			Assert.That(DofXml.AttributeNumber("0X2"), Is.EqualTo(2));
+			Assert.That(DofXml.AttributeNumber("+3"), Is.EqualTo(3));
+			Assert.That(DofXml.AttributeNumber("12abc"), Is.EqualTo(-1), "libdof doesn't load a board whose number only starts with one");
+			Assert.That(DofXml.AttributeNumber("0x1z"), Is.EqualTo(-1));
+			Assert.That(DofXml.AttributeNumber("0x"), Is.EqualTo(-1));
+			Assert.That(DofXml.AttributeNumber("abc"), Is.EqualTo(-1));
+			Assert.That(DofXml.AttributeNumber(null), Is.EqualTo(-1));
+			// the others' Number: decimal only
+			Assert.That(DofXml.ElementNumber(" 3\n"), Is.EqualTo(3));
+			Assert.That(DofXml.ElementNumber("-3"), Is.EqualTo(-3));
+			Assert.That(DofXml.ElementNumber("0x2"), Is.EqualTo(-1));
+			Assert.That(DofXml.ElementNumber("2.5"), Is.EqualTo(-1));
+			Assert.That(DofXml.ElementNumber("+-5"), Is.EqualTo(-1));
+			Assert.That(DofXml.ElementNumber("-"), Is.EqualTo(-1));
+		}
+
+		// A cabinet file of an older setup: boards DOF sets up itself, and an LED strip only a cabinet file sets up.
+		private static readonly string OldSetup = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><OutputControllers>"
+			// named only: DOF sets it up itself
+			+ "<LedWiz><Name>Left</Name><Number>1</Number></LedWiz>"
+			// with the equivalent DOF adds itself
+			+ "<LedWiz><Number>2</Number></LedWiz>"
+			// named by its unit only, which keeps DOF from setting it up
+			+ "<Pinscape><Number>1</Number></Pinscape>"
+			// with a setting of its own
+			+ "<LedWiz><Number>3</Number><MinCommandIntervalMs>2</MinCommandIntervalMs></LedWiz>"
+			// with a toy on its outputs
+			+ "<PacDrive />"
+			+ "<TeensyStripController><Name>Teensy</Name><ComPortName>COM5</ComPortName></TeensyStripController></OutputControllers><Toys>"
+			+ "<Shaker><Name>Shaker</Name><OutputName>PacDrive.05</OutputName></Shaker>"
+			+ "<LedStrip><Name>Strip</Name><Width>1</Width><Height>8</Height><OutputControllerName>Teensy</OutputControllerName><FirstLedNumber>1</FirstLedNumber></LedStrip>"
+			+ "<LedWizEquivalent><Name>Strip Equivalent</Name><LedWizNumber>30</LedWizNumber><Outputs>"
+			+ "<LedWizEquivalentOutput><OutputName>Strip</OutputName><LedWizEquivalentOutputNumber>1</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>"
+			+ "</Outputs></LedWizEquivalent>"
+			// after the strip's, where DOF adds its own too
+			+ OwnEquivalent("LedWiz 02", 2, 32) + "</Toys></Cabinet>\r\n";
+
+		/// <summary>
+		/// The LedWiz equivalent DOF adds itself for a board: all its outputs on their own numbers, written as DOF and the
+		/// Config Tool write them, by turns.
+		/// </summary>
+		private static string OwnEquivalent(string board, int device, int outputs, string name = null)
+		{
+			var text = new StringBuilder($"<LedWizEquivalent><Name>{name ?? board + " Equivalent"}</Name><LedWizNumber>{device}</LedWizNumber><Outputs>");
+			for (var i = 1; i <= outputs; i++) {
+				var output = $"{board}.{i:00}";
+				text.Append($"<LedWizEquivalentOutput><OutputName>{(i % 2 == 1 ? board + "\\" + output : output)}</OutputName><LedWizEquivalentOutputNumber>{i}</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>");
+			}
+			return text.Append("</Outputs></LedWizEquivalent>").ToString();
+		}
+
+		// What leaving the boards of a cabinet file to DOF would take out of it.
+		private IReadOnlyList<string> HandedOver(string cabinet)
+		{
+			var path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".xml");
+			File.WriteAllText(path, "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name>" + cabinet + "</Cabinet>\r\n");
+			return DofImporter.PlanLeavingBoardsToDof(path).Boards;
+		}
+
+		[Test]
+		public void KeepsTheBoardsDofWouldSetUpDifferently()
+		{
+			const string ledWiz = "<OutputControllers><LedWiz><Number>2</Number></LedWiz></OutputControllers>";
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 32) + "</Toys>"), Is.EqualTo(new[] { "LedWiz 02" }));
+			// DOF maps all 32 outputs: one this one leaves out would start to fire
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 31) + "</Toys>"), Is.Empty);
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 32).Replace("<LedWizEquivalentOutputNumber>32<", "<LedWizEquivalentOutputNumber>31<") + "</Toys>"), Is.Empty);
+			// output names as libdof finds them, with a slash too
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 32).Replace("LedWiz 02\\", "LedWiz 02/") + "</Toys>"), Is.EqualTo(new[] { "LedWiz 02" }));
+			// read as libdof reads them: the text up to a comment, which maps output 32 to port 3 here
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 32).Replace("<OutputName>LedWiz 02.32<", "<OutputName>LedWiz 02.3<!-- 32 -->2<") + "</Toys>"), Is.Empty);
+			// another equivalent of the device, whose number libdof reads as 2 too, would map it instead
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 02", 2, 32) + OwnEquivalent("Other", 2, 8, "Other Equivalent").Replace("<LedWizNumber>2<", "<LedWizNumber>2old<") + "</Toys>"), Is.Empty);
+		}
+
+		[Test]
+		public void KeepsTheBoardsAToyUses()
+		{
+			const string left = "<OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>";
+			Assert.That(HandedOver(left), Is.EqualTo(new[] { "Left" }));
+			// by every name libdof finds an output with
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>Left/Left.03</OutputName></Shaker></Toys>"), Is.Empty);
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>Left.3</OutputName></Shaker></Toys>"), Is.Empty);
+			// a toy on the name DOF gives the board, which finds nothing now, would find it once DOF set it up
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>LedWiz 01.04</OutputName></Shaker></Toys>"), Is.Empty);
+			// after a slash, whatever comes before it
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>Other/Left.01</OutputName></Shaker></Toys>"), Is.Empty);
+			// an LED strip on the controller itself
+			Assert.That(HandedOver("<OutputControllers><Pinscape><Name>Pin</Name><Number>1</Number></Pinscape></OutputControllers>"
+				+ "<Toys><LedStrip><Name>Strip</Name><OutputControllerName>Pin</OutputControllerName></LedStrip></Toys>"), Is.Empty);
+			// by the whole name first, which may have a slash itself
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name>Left/Back</Name><Number>1</Number></LedWiz></OutputControllers>"
+				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>Left/Back.01</OutputName></Shaker></Toys>"), Is.Empty);
+			// and a slash in any board's name leaves them all, as an output name may find one or another then
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name>Left/Back</Name><Number>1</Number></LedWiz><LedWiz><Name>Back</Name><Number>2</Number></LedWiz></OutputControllers>"), Is.Empty);
+			// with the text before an element in it, which libdof reads
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>Left.01<Note /></OutputName></Shaker></Toys>"), Is.Empty);
+			// but not what only starts with its name, nor what isn't an output
+			Assert.That(HandedOver(left + "<Toys><Shaker><Name>Shaker</Name><OutputName>Left.Right.01</OutputName></Shaker>"
+				+ "<LedStrip><Name>Strip</Name><FadingCurveName>Left</FadingCurveName></LedStrip></Toys>"), Is.EqualTo(new[] { "Left" }));
+		}
+
+		[Test]
+		public void KeepsTheBoardsDofCouldNotNameAsItDoes()
+		{
+			// DOF names the board LedWiz 01 and its equivalent LedWiz 01 Equivalent, and adds neither where the name is taken
+			const string left = "<OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz>";
+			Assert.That(HandedOver(left + "</OutputControllers><Toys>" + OwnEquivalent("Left", 1, 32) + "</Toys>"), Is.EqualTo(new[] { "Left" }));
+			Assert.That(HandedOver(left + "</OutputControllers><Toys>" + OwnEquivalent("Left", 1, 32)
+				+ "<Shaker><Name>LedWiz 01 Equivalent</Name><OutputName>Right.01</OutputName></Shaker></Toys>"), Is.Empty);
+			Assert.That(HandedOver(left + "<LedWiz><Name>LedWiz 01</Name><Number>2</Number><MinCommandIntervalMs>2</MinCommandIntervalMs></LedWiz></OutputControllers>"), Is.Empty);
+			// nor where another board of its type and number stays, which keeps DOF from setting the unit up
+			Assert.That(HandedOver(left + "<LedWiz><Name>Right</Name><Number>1</Number><MinCommandIntervalMs>2</MinCommandIntervalMs></LedWiz></OutputControllers>"), Is.Empty);
+			// libdof has one PacDrive, whatever the ids say
+			Assert.That(HandedOver("<OutputControllers><PacDrive Id=\"1\" /><PacDrive Id=\"2\"><MinUpdateIntervalMs>5</MinUpdateIntervalMs></PacDrive></OutputControllers>"), Is.Empty);
+			// also where no toy uses the board: VPE connects it as Left Equivalent while the file names it
+			Assert.That(HandedOver(left + "</OutputControllers><Toys><Shaker><Name>LedWiz 01 Equivalent</Name><OutputName>Right.01</OutputName></Shaker></Toys>"), Is.Empty);
+			// nor loads a board whose number isn't one of its type, which the import says while the file names it
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Number>1old</Number></LedWiz><PacLed64 Id=\"2.5\" /><LedWiz><Number>17</Number></LedWiz>"
+				+ "<PacLed64 Id=\"5\" /><DudesCab><Number>6</Number></DudesCab></OutputControllers>"), Is.Empty);
+		}
+
+		[Test]
+		public void KeepsWhatDofWouldRouteDifferently()
+		{
+			// two boards of one name: libdof finds the first by an output named by it, so DOF's own unit 2 would take what
+			// unit 1 took before
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz><LedWiz><Name>Left</Name><Number>2</Number></LedWiz></OutputControllers>"
+				+ "<Toys>" + OwnEquivalent("Left", 2, 32, "Left Equivalent 1") + "</Toys>"), Is.Empty);
+			// by the name libdof gives it, its default one for white space only
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name><![CDATA[ ]]></Name><Number>1</Number></LedWiz><LedWiz><Name>LedWiz 01</Name><Number>2</Number></LedWiz></OutputControllers>"
+				+ "<Toys>" + OwnEquivalent("LedWiz 01", 2, 32, "LedWiz 01 Equivalent 1") + "</Toys>"), Is.Empty);
+
+			// an LED strip, also one DOF makes itself, takes the brightness schedule the file sets by the device of the first
+			// equivalent, which DOF adding its own after the others would change
+			const string strip = "<LedStrip><Name>Strip</Name><Width>1</Width><Height>8</Height></LedStrip>";
+			var custom = OwnEquivalent("Strip", 30, 1, "Strip Equivalent").Replace("Strip\\Strip.01", "Strip");
+			const string ledWiz = "<OutputControllers><LedWiz><Number>1</Number></LedWiz></OutputControllers>";
+			const string schedule = "<ScheduledSettings><ScheduledSetting><Name>Night</Name></ScheduledSetting></ScheduledSettings>";
+			Assert.That(HandedOver(ledWiz + "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32) + custom + "</Toys>" + schedule), Is.Empty);
+			Assert.That(HandedOver(ledWiz + schedule), Is.Empty, "also a board whose equivalent DOF adds itself");
+			Assert.That(HandedOver(ledWiz + "<Toys>" + strip + OwnEquivalent("LedWiz 01", 1, 32) + custom + "</Toys>"), Is.EqualTo(new[] { "LedWiz 01" }), "without a schedule, which libdof reads only from the file");
+
+			// a file that declares a prefix for its own namespace, which saved again may put it on an element libdof then
+			// doesn't find
+			var prefixed = Path.Combine(_dir, "prefixed.xml");
+			File.WriteAllText(prefixed, "<?xml version=\"1.0\"?>\r\n<Cabinet xmlns=\"urn:c\"><Name>Test</Name>" + ledWiz
+				+ "<Toys>" + custom.Replace("<LedWizEquivalent>", "<LedWizEquivalent xmlns:p=\"urn:c\">") + "</Toys></Cabinet>\r\n");
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(prefixed).Boards, Is.Empty);
+			File.WriteAllText(prefixed, "<?xml version=\"1.0\"?>\r\n<Cabinet xmlns=\"urn:c\"><Name>Test</Name>" + ledWiz + "<Toys>" + custom + "</Toys></Cabinet>\r\n");
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(prefixed).Boards, Is.EqualTo(new[] { "LedWiz 01" }), "a namespace alone saves as it is");
+			// nor writes such a file again for serial ports
+			var pinControl = "<?xml version=\"1.0\"?>\r\n<Cabinet xmlns=\"urn:c\"><Name>Test</Name><OutputControllers><PinControl><Name>PinControl</Name><ComPort>COM3</ComPort></PinControl></OutputControllers>"
+				+ "<Toys>" + custom.Replace("<LedWizEquivalent>", "<LedWizEquivalent xmlns:p=\"urn:c\">") + "</Toys></Cabinet>\r\n";
+			var report = _importer.Import(Folder("ports", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", pinControl)), DofImportMode.Replace,
+				new Dictionary<string, string> { ["PinControl"] = "/dev/ttyACM0" });
+			Assert.That(Has(report, DofReportSeverity.Warning, "Your serial ports were not applied"), Is.True, report.ToString());
+			Assert.That(File.ReadAllText(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")), Does.Not.Contain("p:LedWizEquivalent"));
+
+			// a board libdof rejects takes no name from one it loads
+			var rejected = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Name>Left</Name><Number>1</Number><MinCommandIntervalMs>2</MinCommandIntervalMs></LedWiz><LedWiz><Name>Left</Name><Number>17</Number></LedWiz></OutputControllers></Cabinet>\r\n";
+			report = Accepted(_importer.Import(Folder("rejected", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", rejected)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names Left without connecting it to directoutputconfig.ini"), Is.True, report.ToString());
+		}
+
+		[Test]
+		public void SaysWhichBoardsLeavingTheOthersToDofConnects()
+		{
+			// unit 1's equivalent takes the name unit 2's would get, so only once unit 1 is left to DOF is unit 2, which a
+			// setting of its own keeps in the file, connected
+			var cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Number>1</Number></LedWiz><LedWiz><Name>Left</Name><Number>2</Number><MinCommandIntervalMs>2</MinCommandIntervalMs></LedWiz></OutputControllers>"
+				+ "<Toys>" + OwnEquivalent("LedWiz 01", 1, 32, "Left Equivalent") + "</Toys></Cabinet>\r\n";
+			Accepted(_importer.Import(Folder("cabinet", ("directoutputconfig.ini", MainIni), ("directoutputconfig2.ini", SecondIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			var plan = DofImporter.PlanLeavingBoardsToDof(_store.Active);
+			Assert.That(plan.Boards, Is.EqualTo(new[] { "LedWiz 01" }));
+			Assert.That(plan.ConnectedBoards, Is.EqualTo(new[] { "Left" }));
+			Assert.That(plan.ConnectedUnits, Is.EqualTo(new[] { ("LedWiz", 2) }), "as the catalog lists it, for the board's status");
+			var report = Accepted(_importer.LeaveBoardsToDof());
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names Left without connecting it to directoutputconfig2.ini"), Is.True, report.ToString());
+		}
+
+		[Test]
+		public void KeepsTheCabinetAGlobalConfigNamesWithOtherFiles()
+		{
+			// Cabinet*.xml matches the shapes file too, which DOF may take first: the import says so, as it did before
+			var global = WindowsGlobalConfig.Replace("C:\\DirectOutput\\Config\\cabinet.xml", "C:\\DirectOutput\\Config\\Cabinet*.xml");
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><OutputControllers><LedWiz><Number>1</Number></LedWiz></OutputControllers></Cabinet>\r\n";
+			var report = _importer.Import(Folder("old", ("GlobalConfig_B2SServer.xml", global), ("directoutputconfig.ini", MainIni),
+				("Cabinet.xml", cabinet), ("CabinetShapes.xml", Shapes)), DofImportMode.Replace);
+			Assert.That(Has(report, DofReportSeverity.Error, "matches several files of the configuration"), Is.True, report.ToString());
+
+			// a second pattern that names another file goes with the first one, so the cabinet stays
+			var two = WindowsGlobalConfig.Replace("<IniFilesPath>", "<CabinetConfigFilePattern>C:\\DirectOutput\\Config\\Other.xml</CabinetConfigFilePattern><IniFilesPath>");
+			report = Accepted(_importer.Import(Folder("two", ("GlobalConfig_B2SServer.xml", two), ("directoutputconfig.ini", MainIni), ("cabinet.xml", cabinet), ("Other.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.True, report.ToString());
+			// and what the action would do says so too: it keeps the file, so there is nothing to do
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(_store.Active).Changes, Is.False);
+			Rejected(_importer.LeaveBoardsToDof(), "already sets up every board");
+		}
+
+		[Test]
+		public void ReadsAnEmptyCDataAsAutoConfigOff()
+		{
+			Assert.That(DofXml.AutoConfigEnabled(XElement.Parse("<Cabinet><AutoConfigEnabled><![CDATA[]]></AutoConfigEnabled></Cabinet>")), Is.False);
+			Assert.That(DofXml.AutoConfigEnabled(XElement.Parse("<Cabinet><AutoConfigEnabled></AutoConfigEnabled></Cabinet>")), Is.True);
+			// a non-breaking space is text to tinyxml2, so off
+			Assert.That(DofXml.AutoConfigEnabled(XElement.Parse("<Cabinet><AutoConfigEnabled>&#160;</AutoConfigEnabled></Cabinet>")), Is.False);
+		}
+
+		[Test]
+		public void LeavesACabinetWithWhitespaceReferencesAsItIs()
+		{
+			// tinyxml2 reads a space written as &#32; as text, which parsed looks like a space written out
+			const string ledWiz = "<OutputControllers><LedWiz><Number>1</Number></LedWiz></OutputControllers>";
+			Assert.That(HandedOver(ledWiz), Is.EqualTo(new[] { "LedWiz 01" }));
+			Assert.That(HandedOver("<AutoConfigEnabled>&#32;<!-- note -->true</AutoConfigEnabled>" + ledWiz), Is.Empty);
+			Assert.That(HandedOver("<AutoConfigEnabled>&#x20;</AutoConfigEnabled>" + ledWiz), Is.Empty);
+			Assert.That(HandedOver(ledWiz + "<Toys><Shaker><Name>A&#32;B</Name><OutputName>Right.01</OutputName></Shaker></Toys>"), Is.Empty);
+			// as a tab in an attribute, which .NET reads as a space
+			Assert.That(HandedOver("<OutputControllers><PacDrive Name=\"Left\tBoard\" /></OutputControllers>"), Is.Empty);
+			// nor a file whose bytes have other elements than .NET reads, which tinyxml2 then reads differently
+			var utf16 = Path.Combine(_dir, "utf16.xml");
+			File.WriteAllText(utf16, "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<Cabinet><Name>Test</Name>" + ledWiz + "</Cabinet>\r\n", Encoding.Unicode);
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(utf16).Boards, Is.Empty);
+			// even where its bytes have as many start tags as its elements
+			File.WriteAllText(utf16, "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<Cabinet><Name>Test</Name><OutputControllers><LedWiz><Number x=\"\u0122\">1</Number></LedWiz></OutputControllers></Cabinet>\r\n", Encoding.Unicode);
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(utf16).Boards, Is.Empty);
+			// nor UTF-16 without a byte order mark, nor another encoding than UTF-8, which tinyxml2 reads
+			File.WriteAllBytes(utf16, Encoding.Unicode.GetBytes("<Cabinet><OutputControllers><LedWiz><Number x=\"\u0122\">1</Number></LedWiz></OutputControllers></Cabinet>"));
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(utf16).Boards, Is.Empty, "as many start tags as elements, but not UTF-8");
+			// nor a line feed and a carriage return, one line break to tinyxml2 and two to .NET
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name>A\n\rB</Name><Number>1</Number></LedWiz></OutputControllers>"
+				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>A\nB.01</OutputName></Shaker></Toys>"), Is.Empty);
+			Assert.That(HandedOver("<OutputControllers><LedWiz><Name><![CDATA[A\n\rB]]></Name><Number>1</Number></LedWiz></OutputControllers>"
+				+ "<Toys><Shaker><Name>Shaker</Name><OutputName>A\nB.01</OutputName></Shaker></Toys>"), Is.Empty, "in CDATA too");
+			var other = Path.Combine(_dir, "latin1-cabinet.xml");
+			File.WriteAllBytes(other, Encoding.Latin1.GetBytes("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\r\n<Cabinet><Name>T\u00e9st</Name>" + ledWiz + "</Cabinet>\r\n"));
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(other).Boards, Is.Empty);
+			// but UTF-8, with letters of any language, and ASCII
+			File.WriteAllBytes(other, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Cabinet><Name>T\u00e9st \u86c7</Name>" + ledWiz + "</Cabinet>\r\n")).ToArray());
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(other).Boards, Is.EqualTo(new[] { "LedWiz 01" }));
+			File.WriteAllBytes(other, Encoding.ASCII.GetBytes("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\r\n<Cabinet><Name>Test</Name>" + ledWiz + "</Cabinet>\r\n"));
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(other).Boards, Is.EqualTo(new[] { "LedWiz 01" }));
+			// but not in a comment or CDATA, which neither reads it in
+			Assert.That(HandedOver("<!-- write &#32; for a space -->" + ledWiz + "<Toys><Shaker><Name><![CDATA[&#32;]]></Name><OutputName>Right.01</OutputName></Shaker></Toys>"),
+				Is.EqualTo(new[] { "LedWiz 01" }));
+			// nor writes it again for serial ports, which would make DOF read its white space differently
+			const string pinControl = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Test</Name><AutoConfigEnabled>&#32;</AutoConfigEnabled>"
+				+ "<OutputControllers><PinControl><Name>PinControl</Name><ComPort>COM3</ComPort></PinControl></OutputControllers></Cabinet>\r\n";
+			var report = _importer.Import(Folder("ports", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", pinControl)), DofImportMode.Replace,
+				new Dictionary<string, string> { ["PinControl"] = "/dev/ttyACM0" });
+			Assert.That(Has(report, DofReportSeverity.Warning, "Your serial ports were not applied"), Is.True, report.ToString());
+			Assert.That(report.SerialPortsApplied, Is.False);
+			Assert.That(File.ReadAllText(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")), Does.Contain("&#32;"));
+			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["PinControl"] = "/dev/ttyACM0" }), "reads differently");
+			// nor are they where no board takes one, and are where one does
+			var plain = pinControl.Replace("<AutoConfigEnabled>&#32;</AutoConfigEnabled>", "");
+			report = Accepted(_importer.Import(Folder("renamed", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", plain)), DofImportMode.Replace,
+				new Dictionary<string, string> { ["Renamed"] = "/dev/ttyACM0" }));
+			Assert.That(report.SerialPortsApplied, Is.False);
+			report = Accepted(_importer.Import(Folder("named", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", plain)), DofImportMode.Replace,
+				new Dictionary<string, string> { ["Renamed"] = "/dev/ttyACM1", ["PinControl"] = "/dev/ttyACM0" }));
+			Assert.That(report.SerialPortsApplied, Is.True);
+			// nor where another board, of any type, has its name
+			Assert.That(ConnectableBoards("<Name>Test</Name><OutputControllers><PinControl><Name>Left</Name><ComPort>COM3</ComPort></PinControl><LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"), Is.Zero);
+			// a LedWiz named with white space only has its default name, another board keeps the space
+			Assert.That(DofXml.BoardName(XElement.Parse("<LedWiz><Name><![CDATA[ ]]></Name><Number>1</Number></LedWiz>")), Is.EqualTo("LedWiz 01"));
+			Assert.That(DofXml.BoardName(XElement.Parse("<PacLed64 Id=\"1\" Name=\" \" />")), Is.EqualTo(" "));
+			Assert.That(DofXml.BoardName(XElement.Parse("<LedWiz><Name>&#160;</Name><Number>1</Number></LedWiz>")), Is.EqualTo("\u00a0"), "white space to C's isspace only");
+			Assert.That(DofXml.BoardName(XElement.Parse("<PinOne><Number>1</Number></PinOne>")), Is.EqualTo("PinOne Controller 01"));
+			// a controller libdof doesn't know it skips, name and all
+			Assert.That(ConnectableBoards("<Name>Test</Name><OutputControllers><Custom><Name>Left</Name></Custom><LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"), Is.EqualTo(1));
+			// nor connects its boards, nor where a board's name has a slash
+			Assert.That(ConnectableBoards("<Name>Test</Name><OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"), Is.EqualTo(1));
+			Assert.That(ConnectableBoards("<Name>Test&#32;</Name><OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz></OutputControllers>"), Is.Zero);
+			Assert.That(ConnectableBoards("<Name>Test</Name><OutputControllers><LedWiz><Name>Left</Name><Number>1</Number></LedWiz>"
+				+ "<PacDrive Name=\"A/B\" /></OutputControllers>"), Is.Zero);
+		}
+
+		[Test]
+		public void FindsWhitespaceDofReadsDifferentlyInTheMarkupOnly()
+		{
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><Name>A B</Name><X a=\"b c\" /></Cabinet>"), Is.False);
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><Name>A&#32;B</Name></Cabinet>"), Is.True);
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><Name>A&#x9;</Name></Cabinet>"), Is.True);
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><Name>A&#33;&amp;</Name><X a=\"&#32;\" /></Cabinet>"), Is.False, "other references, and one in an attribute, read alike");
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><X a=\"b\tc\" /></Cabinet>"), Is.True);
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet\n  a='b'><X a=\"b\" /></Cabinet>"), Is.False, "white space between attributes");
+			// not in comments, CDATA or processing instructions, nor in text that looks like an attribute
+			Assert.That(DofXml.HasAmbiguousWhitespace("<!-- &#32; --><Cabinet><Name><![CDATA[&#32;]]></Name><?pi &#32; ?></Cabinet>"), Is.False);
+			Assert.That(DofXml.HasAmbiguousWhitespace("<Cabinet><Name>Build = \"Left\nRight\"</Name></Cabinet>"), Is.False);
+			// a processing instruction with a comment opener in it ends with its own end
+			Assert.That(DofXml.HasAmbiguousWhitespace("<?note <!-- ?><Cabinet><AutoConfigEnabled>&#32;</AutoConfigEnabled><!-- x --></Cabinet>"), Is.True);
+		}
+
+		[Test]
+		public void ReadsTheOutputNumbersOfAFileWithAmbiguousWhitespaceCarefully()
+		{
+			const string cabinet = "<Cabinet><Name>A&#32;</Name><Toys><LedWizEquivalent><Name>A</Name><LedWizNumber>1</LedWizNumber><Outputs><LedWizEquivalentOutput><OutputName>X.01</OutputName>"
+				+ "NUMBER</LedWizEquivalentOutput></Outputs></LedWizEquivalent></Toys></Cabinet>";
+			int[] Devices(string number)
+			{
+				var path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".xml");
+				File.WriteAllText(path, cabinet.Replace("NUMBER", number));
+				return DofCatalog.CabinetDevices(DofXml.Load(path)).ToArray();
+			}
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>1</LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }));
+			Assert.That(Devices("<LedWizEquivalentOutputNumber />"), Is.EqualTo(new[] { 1 }), "written empty, it has no text");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>&#32;<!-- note -->1</LedWizEquivalentOutputNumber>"), Is.Empty, "libdof reads the space");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>&#32;<![CDATA[1]]></LedWizEquivalentOutputNumber>"), Is.Empty, "before CDATA too");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>1<!-- note --></LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "a space before text is part of it");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>&#32;1</LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "std::stoi skips it");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>&#32;</LedWizEquivalentOutputNumber>"), Is.Empty, "libdof reads a space alone too");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber></LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "nothing is no number");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber><![CDATA[1]]>&#32;</LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "the CDATA comes first");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber><!-- note --><![CDATA[1]]></LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }));
+			Assert.That(Devices("<LedWizEquivalentOutputNumber><!-- note -->&#32;<![CDATA[1]]></LedWizEquivalentOutputNumber>"), Is.Empty, "after a comment too");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber> <![CDATA[1]]></LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "a space written out is skipped");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber>\r\n\t<!-- a -->\r\n\t&#x20;\r\n<!-- b -->1</LedWizEquivalentOutputNumber>"), Is.Empty, "over lines");
+			Assert.That(Devices("<LedWizEquivalentOutputNumber a=\"&#32;>\">1</LedWizEquivalentOutputNumber>"), Is.EqualTo(new[] { 1 }), "an attribute is no text");
+
+			// found where it is with letters of more than one byte before it, in UTF-8 as tinyxml2 reads it
+			var utf8 = Path.Combine(_dir, "utf8.xml");
+			string Utf8(string number) => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+				+ cabinet.Replace("<Name>A&#32;</Name>", "<Name>A&#32;\u00e9\u86c7</Name><!-- \u00e9\u00e9 -->").Replace("NUMBER", number);
+			File.WriteAllText(utf8, Utf8("<LedWizEquivalentOutputNumber><!-- \u00e9 --> <![CDATA[1]]></LedWizEquivalentOutputNumber>"), new UTF8Encoding(true));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(utf8)), Is.EqualTo(new[] { 1 }));
+			File.WriteAllText(utf8, Utf8("<LedWizEquivalentOutputNumber><!-- \u00e9 -->&#32;<![CDATA[1]]></LedWizEquivalentOutputNumber>"), new UTF8Encoding(false));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(utf8)), Is.Empty);
+			// a file VPE reads differently, which it doesn't change, rather warns
+			File.WriteAllBytes(utf8, Encoding.Latin1.GetBytes(Utf8("<LedWizEquivalentOutputNumber><!-- note -->&#32;<![CDATA[1]]></LedWizEquivalentOutputNumber>").Replace("UTF-8", "ISO-8859-1")));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(utf8)), Is.Empty);
+		}
+
+		// How many boards of a cabinet file VPE would connect to their ini files.
+		private int ConnectableBoards(string cabinet)
+		{
+			var path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".xml");
+			File.WriteAllText(path, "<?xml version=\"1.0\"?>\r\n<Cabinet>" + cabinet + "</Cabinet>\r\n");
+			var xml = DofXml.Load(path);
+			return DofCatalog.CabinetControllers(xml).Count(c => DofImporter.Connectable(c, xml.Root));
+		}
+
+		[Test]
+		public void ReadsTheDevicesOfEquivalentsAsLibdof()
+		{
+			var cabinet = XDocument.Parse("<Cabinet><Toys><LedWizEquivalent><Name>A</Name><LedWizNumber>1<!-- note -->old</LedWizNumber></LedWizEquivalent>"
+				+ "<LedWizEquivalent><Name>B</Name><LedWizNumber> 3x</LedWizNumber></LedWizEquivalent>"
+				// libdof drops one with an output number std::stoi doesn't read
+				+ "<LedWizEquivalent><Name>C</Name><LedWizNumber>4</LedWizNumber><Outputs><LedWizEquivalentOutput><OutputName>X.01</OutputName>"
+				+ "<LedWizEquivalentOutputNumber>bad</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs></LedWizEquivalent></Toys></Cabinet>");
+			Assert.That(DofCatalog.CabinetDevices(cabinet), Is.EqualTo(new[] { 1, 3 }));
+
+			// a number without text is none, unless the file may write it as a space libdof reads
+			const string blank = "<Cabinet><Toys><LedWizEquivalent><Name>A</Name><LedWizNumber>1</LedWizNumber><Outputs><LedWizEquivalentOutput><OutputName>X.01</OutputName>"
+				+ "<LedWizEquivalentOutputNumber>NUMBER</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs></LedWizEquivalent></Toys></Cabinet>";
+			var path = Path.Combine(_dir, "blank.xml");
+			File.WriteAllText(path, blank.Replace("NUMBER", " "));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(path)), Is.EqualTo(new[] { 1 }));
+			File.WriteAllText(path, blank.Replace("NUMBER", "&#32;"));
+			Assert.That(DofCatalog.CabinetDevices(DofXml.Load(path)), Is.Empty);
+		}
+
+		[Test]
+		public void LeavesTheBoardsOfTheConfigurationAskedAboutOnly()
+		{
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><AutoConfigEnabled>false</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Number>1</Number></LedWiz></OutputControllers></Cabinet>\r\n";
+			Accepted(_importer.Import(Folder("old", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			var asked = _store.Active.Id;
+			// another one became active since
+			Accepted(_importer.Import(Folder("newer", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			Rejected(_importer.LeaveBoardsToDof(asked), "changed meanwhile");
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.True);
+			Accepted(_importer.LeaveBoardsToDof(_store.Active.Id));
+		}
+
+		[Test]
+		public void KeepsTheCommentsOfAChangedCabinet()
+		{
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><OutputControllers><LedWiz><Number>1</Number></LedWiz>"
+				+ "<TeensyStripController><!-- the strip behind the backbox --><Name>Teensy</Name><ComPortName>COM5</ComPortName></TeensyStripController>"
+				+ "</OutputControllers></Cabinet>\r\n";
+			var report = Accepted(_importer.Import(Folder("old", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "DOF sets up LedWiz 01 itself when it finds it"), Is.True, report.ToString());
+			Assert.That(File.ReadAllText(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")), Does.Contain("<!-- the strip behind the backbox -->"));
+		}
+
+		[Test]
+		public void LeavesTheBoardsDofSetsUpItselfToDof()
+		{
+			var report = Accepted(_importer.Import(Folder("old", ("directoutputconfig.ini", MainIni), ("directoutputconfig3.ini", SecondIni),
+				("directoutputconfig30.ini", SecondIni), ("Cabinet.xml", OldSetup)), DofImportMode.Replace));
+			foreach (var board in new[] { "Left", "LedWiz 02", "Pinscape Controller 01" }) {
+				Assert.That(Has(report, DofReportSeverity.Info, $"DOF sets up {board} itself when it finds it, so Cabinet.xml no longer names it."), Is.True, report.ToString());
+			}
+			// LedWiz 3 keeps its setting, and VPE connects it as DOF would
+			Assert.That(Has(report, DofReportSeverity.Info, "Cabinet.xml names LedWiz 03 without connecting it to directoutputconfig3.ini"), Is.True, report.ToString());
+			var catalog = DofCatalog.Load(_store.Active);
+			Assert.That(catalog.HasCabinet, Is.True);
+			Assert.That(catalog.Controllers.Select(c => c.Name), Is.EqualTo(new[] { "LedWiz", "PacDrive", "Teensy" }));
+			Assert.That(catalog.EquivalentDevices, Is.EqualTo(new[] { 3, 30 }), "DOF's own equivalent for LedWiz 2 went with it");
+			Assert.That(catalog.Controllers.Single(c => c.Type == "PacDrive").UsedByToys, Is.True);
+			Assert.That(catalog.Controllers.Any(c => c.LeftToDof), Is.False, "nothing more to leave to DOF");
+			Assert.That(catalog.Controllers.Any(c => c.Connectable), Is.False, "nor to connect");
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")).Changes, Is.False);
+
+			// a zip merged in keeps the cabinet as it is
+			report = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig.ini", MainIni))));
+			Assert.That(report.ToString(), Does.Not.Contain("no longer names"));
+		}
+
+		[Test]
+		public void KeepsNoCabinetWhenDofSetsUpAllTheBoards()
+		{
+			const string cabinet = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><AutoConfigEnabled>True</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Number>1</Number></LedWiz><PacLed64 Id=\"1\" Name=\"Pac\" /></OutputControllers><Toys /><CurveList /></Cabinet>\r\n";
+			var report = Accepted(_importer.Import(Folder("old", ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("directoutputconfig.ini", MainIni),
+				("cabinet.xml", cabinet)), DofImportMode.Replace));
+			Assert.That(Has(report, DofReportSeverity.Info, "DOF sets up all your boards itself, so the configuration keeps no cabinet.xml."), Is.True, report.ToString());
+			Assert.That(report.Entries.Any(e => e.Severity == DofReportSeverity.Warning), Is.False, report.ToString());
+			var revision = _store.Active;
+			Assert.That(DofCatalog.Load(revision).HasCabinet, Is.False);
+			Assert.That(File.Exists(Path.Combine(revision.ConfigDir, "cabinet.xml")), Is.False);
+			Assert.That(XDocument.Load(revision.GlobalConfigFile).Root.Element("CabinetConfigFilePattern").Value, Is.Empty);
+			// the global config kept for the next import names none either, so a merge says nothing about it
+			Assert.That(XDocument.Load(Path.Combine(revision.BasePath, DofRevision.SourceFolder, "GlobalConfig_B2SServer.xml")).Root.Element("CabinetConfigFilePattern"), Is.Null);
+			Assert.That(XDocument.Load(Path.Combine(revision.BasePath, DofRevision.SourceFolder, "GlobalConfig_B2SServer.xml")).Root.Element("LedWizDefaultMinCommandIntervalMs"), Is.Not.Null);
+			report = Accepted(_importer.Import(Zip("again.zip", ("directoutputconfig.ini", MainIni))));
+			Assert.That(report.ToString(), Does.Not.Contain("cabinet.xml"));
+		}
+
+		[Test]
+		public void LeavesTheBoardsOfTheActiveConfigurationToDof()
+		{
+			// a cabinet that turns DOF's own setup off keeps its boards on import
+			var off = OldSetup.Replace("<Name>Old</Name>", "<Name>Old</Name><AutoConfigEnabled>false</AutoConfigEnabled>");
+			var report = Accepted(_importer.Import(Folder("old", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", off)), DofImportMode.Replace));
+			Assert.That(report.ToString(), Does.Not.Contain("no longer names"));
+			var cabinetFile = Path.Combine(_store.Active.ConfigDir, "Cabinet.xml");
+			var plan = DofImporter.PlanLeavingBoardsToDof(cabinetFile);
+			Assert.That((plan.Changes, plan.TurnsOnAutoConfig, plan.RemovesCabinet), Is.EqualTo((true, true, false)));
+			Assert.That(plan.Boards, Is.EqualTo(new[] { "Left", "LedWiz 02", "Pinscape Controller 01" }));
+			Assert.That(plan.KeptBoards, Is.EqualTo(new[] { "LedWiz 03", "PacDrive", "Teensy" }));
+			var catalog = DofCatalog.Load(_store.Active);
+			Assert.That(catalog.Controllers.Where(c => c.LeftToDof).Select(c => c.Name), Is.EqualTo(new[] { "Left", "LedWiz", "Pinscape" }), "LedWiz 2 by DOF's own equivalent");
+			Assert.That(catalog.CabinetFile, Is.EqualTo("Cabinet.xml"));
+
+			// asked, they go, and DOF's own setup is on
+			var before = _store.Active.Id;
+			report = Accepted(_importer.LeaveBoardsToDof());
+			Assert.That(_store.Active.Id, Is.Not.EqualTo(before));
+			Assert.That(Has(report, DofReportSeverity.Info, "DOF sets up the boards it finds itself again, which Cabinet.xml had turned off."), Is.True, report.ToString());
+			var root = XDocument.Load(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")).Root;
+			Assert.That(root.Element("AutoConfigEnabled"), Is.Null);
+			Assert.That(root.Element("OutputControllers").Elements().Select(DofXml.BoardName), Is.EqualTo(new[] { "LedWiz 03", "PacDrive", "Teensy" }));
+			Rejected(_importer.LeaveBoardsToDof(), "DOF already sets up every board it can itself; the others need Cabinet.xml.");
+
+			// with nothing left that only a cabinet file sets up, the configuration keeps none
+			const string ledWizOnly = "<?xml version=\"1.0\"?>\r\n<Cabinet><Name>Old</Name><AutoConfigEnabled>0</AutoConfigEnabled><OutputControllers>"
+				+ "<LedWiz><Number>1</Number></LedWiz></OutputControllers></Cabinet>\r\n";
+			Accepted(_importer.Import(Folder("wiz", ("directoutputconfig.ini", MainIni), ("Cabinet.xml", ledWizOnly)), DofImportMode.Replace));
+			Assert.That(DofImporter.PlanLeavingBoardsToDof(Path.Combine(_store.Active.ConfigDir, "Cabinet.xml")).RemovesCabinet, Is.True);
+			report = Accepted(_importer.LeaveBoardsToDof());
+			Assert.That(Has(report, DofReportSeverity.Info, "the configuration keeps no Cabinet.xml"), Is.True, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.False);
+			Rejected(_importer.LeaveBoardsToDof(), "DOF already sets up all your boards itself.");
 		}
 
 		[Test]
@@ -304,7 +792,7 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(DofCatalog.Load(_store.Active).SerialPorts, Is.EqualTo(new[] { "/dev/ttyACM0", "/dev/ttyACM1" }));
 			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "cabinet.xml")).Root.Descendants("PinControl").Single().Element("ComPort").Value, Is.EqualTo("/dev/ttyACM0"));
 			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["ArtNet 1"] = "/dev/ttyACM1" }), "has no serial port");
-			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["Nope"] = "/dev/ttyACM1" }), "no controller named");
+			Rejected(_importer.ApplySerialOverrides(new Dictionary<string, string> { ["Nope"] = "/dev/ttyACM1" }), "sets up no board named");
 		}
 
 		[Test]
@@ -317,7 +805,7 @@ namespace VisualPinball.Engine.DOF.Test
 				("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("cabinet.xml", Cabinet), ("directoutputconfig.ini", MainIni)),
 				DofImportMode.Replace, new Dictionary<string, string> { ["PinControl 1"] = "/dev/ttyACM0", ["Nope"] = "/dev/ttyACM1" }));
 			Assert.That(XDocument.Load(Path.Combine(_store.Active.ConfigDir, "cabinet.xml")).Root.Descendants("PinControl").Single().Element("ComPort").Value, Is.EqualTo("/dev/ttyACM0"));
-			Assert.That(Has(report, DofReportSeverity.Warning, "no controller named \"Nope\""), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Warning, "sets up no board named \"Nope\""), Is.True, report.ToString());
 			Assert.That(Directory.GetDirectories(_store.RevisionsDir), Is.EquivalentTo(new[] { Path.Combine(_store.RevisionsDir, _store.Active.Id) }), "one revision for the import and its ports");
 			Assert.That(Directory.Exists(before.BasePath), Is.False, "the configuration it replaced is gone");
 		}
@@ -802,12 +1290,19 @@ namespace VisualPinball.Engine.DOF.Test
 		}
 
 		[Test]
-		public void ACabinetTheGlobalConfigNamesMustBeImported()
+		public void ACabinetTheGlobalConfigNamesIsImportedOrLeftToDof()
 		{
-			// Neither another cabinet that happens to be there nor auto-configuration stands in for it.
+			// As DOF does without the file: DOF's installer names one whether there is one or not.
+			var report = Accepted(_importer.Import(Folder("none", ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("directoutputconfig.ini", MainIni))));
+			Assert.That(Has(report, DofReportSeverity.Info, "The global config names cabinet.xml for your boards, which the configuration doesn't have, so DOF sets up the boards it finds itself."), Is.True, report.ToString());
+			Assert.That(report.Entries.Any(e => e.Severity == DofReportSeverity.Warning), Is.False, report.ToString());
+			Assert.That(DofCatalog.Load(_store.Active).HasCabinet, Is.False);
+			Assert.That(XDocument.Load(_store.Active.GlobalConfigFile).Root.Element("CabinetConfigFilePattern").Value, Is.Empty);
+			_store.Clear(_store.Active.Id);
+			// But another file that sets up boards doesn't go unnoticed: it is not the one named.
 			var other = Cabinet.Replace("<Name>Test</Name>", "<Name>Other</Name>");
-			Rejected(_importer.Import(Folder("other", ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("Other.xml", other), ("directoutputconfig.ini", MainIni))), "cabinet.xml");
-			Rejected(_importer.Import(Folder("none", ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("directoutputconfig.ini", MainIni))), "cabinet.xml");
+			Rejected(_importer.Import(Folder("other", ("GlobalConfig_B2SServer.xml", WindowsGlobalConfig), ("Other.xml", other), ("directoutputconfig.ini", MainIni))),
+				"The global config names cabinet.xml for your boards, which the configuration doesn't have. Import cabinet.xml too.");
 			Assert.That(_store.Active, Is.Null);
 
 			// A cabinet kept from the previous import is fine (an import that names none configures itself, see above).
@@ -835,7 +1330,7 @@ namespace VisualPinball.Engine.DOF.Test
 			Accepted(_importer.Import(Folder("one", ("GlobalConfig_B2SServer.xml", pattern), ("Cabinet-Home.xml", Cabinet), ("Other.xml", other), ("directoutputconfig.ini", MainIni))));
 			Assert.That(Path.GetFileName(XDocument.Load(_store.Active.GlobalConfigFile).Root.Element("CabinetConfigFilePattern").Value), Is.EqualTo("Cabinet-Home.xml"));
 			// Two matches: libdof would take whichever its folder listing has first.
-			Rejected(_importer.Import(Folder("two", ("GlobalConfig_B2SServer.xml", pattern), ("Cabinet-Home.xml", Cabinet), ("Cabinet-Club.xml", other), ("directoutputconfig.ini", MainIni))), "several cabinet files");
+			Rejected(_importer.Import(Folder("two", ("GlobalConfig_B2SServer.xml", pattern), ("Cabinet-Home.xml", Cabinet), ("Cabinet-Club.xml", other), ("directoutputconfig.ini", MainIni))), "several files that set up boards");
 		}
 
 		[Test]
@@ -1089,7 +1584,7 @@ namespace VisualPinball.Engine.DOF.Test
 
 			// a cabinet the replacing folder lacks is said too
 			report = Accepted(_importer.Import(Folder("NoCabinet", ("directoutputconfig.ini", MainIni), ("directoutputconfig51.ini", SecondIni)), DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Warning, "its cabinet file of the previous one"), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Warning, "cabinet.xml of the previous one"), Is.True, report.ToString());
 		}
 
 		[Test]
@@ -1098,9 +1593,9 @@ namespace VisualPinball.Engine.DOF.Test
 			var cabinetOnly = Folder("Config", ("cabinet.xml", Cabinet), ("Examples/directoutputconfig.ini", MainIni));
 			// nothing active yet: only the reason
 			var report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "has no DOF ini file");
-			Assert.That(report.RejectionReason, Does.Not.Contain("import cabinet.xml itself"));
+			Assert.That(report.RejectionReason, Does.Not.Contain("To add cabinet.xml"));
 			Accepted(_importer.Import(Zip("config.zip", ("directoutputconfig.ini", MainIni))));
-			report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "import cabinet.xml itself instead of the folder");
+			report = Rejected(_importer.Import(cabinetOnly, DofImportMode.Replace), "To add cabinet.xml to the active configuration, import it alone instead of the folder");
 			// a rejected import replaced nothing
 			Assert.That(Has(report, DofReportSeverity.Warning, "no longer used"), Is.False, report.ToString());
 			Assert.That(Has(report, DofReportSeverity.Info, "Found 1 file: cabinet.xml."), Is.True, report.ToString());
@@ -1115,8 +1610,8 @@ namespace VisualPinball.Engine.DOF.Test
 			// the cabinet sets up device 1 (Cabinet) and device 30, but the configuration only has device 51
 			var cabinet = Cabinet.Replace("</Toys>", "<LedWizEquivalent><Name>LedWizEquivalent 30</Name><LedWizNumber>30</LedWizNumber><Outputs /></LedWizEquivalent></Toys>");
 			var report = Accepted(_importer.Import(Folder("Config", ("directoutputconfig51.ini", SecondIni), ("cabinet.xml", cabinet)), DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(1, false)), Is.True, report.ToString());
-			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, false)), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(1, false, "cabinet.xml")), Is.True, report.ToString());
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, false, "cabinet.xml")), Is.True, report.ToString());
 			Assert.That(DofCatalog.Load(_store.Active).CabinetDevicesWithoutIni, Is.EqualTo(new[] { 1, 30 }));
 
 			// a legacy ledcontrol.ini is device 1
@@ -1125,8 +1620,8 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(DofCatalog.Load(_store.Active).CabinetDevicesWithoutIni, Is.Empty);
 			// and next to ledcontrol files the missing device is named as one: a directoutputconfig file would hide them all
 			report = Accepted(_importer.Import(Folder("Legacy30", ("ledcontrol.ini", MainIni), ("cabinet.xml", cabinet)), DofImportMode.Replace));
-			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, true)), Is.True, report.ToString());
-			Assert.That(DofCatalog.CabinetDeviceWithoutIni(30, true), Does.Contain("(ledcontrol30.ini)"));
+			Assert.That(Has(report, DofReportSeverity.Warning, DofCatalog.CabinetDeviceWithoutIni(30, true, "cabinet.xml")), Is.True, report.ToString());
+			Assert.That(DofCatalog.CabinetDeviceWithoutIni(30, true, "cabinet.xml"), Does.Contain("(ledcontrol30.ini)"));
 			var catalog = DofCatalog.Load(_store.Active);
 			Assert.That(catalog.LegacyInis, Is.True);
 			Assert.That(catalog.CabinetDevicesWithoutIni, Is.EqualTo(new[] { 30 }));

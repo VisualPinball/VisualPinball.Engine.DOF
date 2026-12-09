@@ -179,30 +179,10 @@ namespace VisualPinball.Engine.DOF.Player
 				if (cabinet == null || DofXml.LiteralName(cabinet) != "Cabinet") {
 					return true;
 				}
-				var text = DofXml.Text(DofXml.FirstChild(cabinet, "AutoConfigEnabled"));
-				return string.IsNullOrEmpty(text) || IsTrue(text);
+				return DofXml.AutoConfigEnabled(cabinet);
 			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is XmlException) {
 				return true;
 			}
-		}
-
-		/// <summary>Whether the text is <c>true</c>, ignoring the case of ASCII letters only, as libdof's ToLower does.</summary>
-		private static bool IsTrue(string text)
-		{
-			const string True = "true";
-			if (text.Length != True.Length) {
-				return false;
-			}
-			for (var i = 0; i < True.Length; i++) {
-				var c = text[i];
-				if (c >= 'A' && c <= 'Z') {
-					c = (char)(c + ('a' - 'A'));
-				}
-				if (c != True[i]) {
-					return false;
-				}
-			}
-			return true;
 		}
 
 		private static string FileNameOf(string pattern)

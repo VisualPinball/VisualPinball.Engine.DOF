@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="VisualPinball.Engine.DOF.Test" />
+    <InternalsVisibleTo Include="VisualPinball.Engine.DOF.Unity.Tests" />
   </ItemGroup>
 
   <!-- The managed assembly is platform-independent and goes to the package's shared Managed folder. The native

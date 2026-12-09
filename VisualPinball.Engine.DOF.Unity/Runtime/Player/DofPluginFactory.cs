@@ -204,7 +204,7 @@ namespace VisualPinball.Engine.DOF.Player
 
 		// a property: the schema is built by a static field before the static fields after it
 		private static PluginWizard ImportWizard => new PluginWizard("Import a DOF configuration", "Where does your configuration come from?",
-			new PluginWizardChoice("By zip file", "Import the directoutputconfig.zip you downloaded from the DOF Config Tool at VPUniverse. It replaces the ini files and the other files it has; the rest stays, such as your cabinet file.",
+			new PluginWizardChoice("By zip file", "Import the directoutputconfig.zip you downloaded from the DOF Config Tool at VPUniverse. It replaces the ini files and the other files it has; the rest stays, such as how your boards are set up.",
 				"ImportZip", "import-zip"),
 			new PluginWizardChoice("By existing folder", "Import the configuration of a DOF installation on this computer. It replaces the whole configuration; the folder is copied, never changed.",
 				"ImportFolder", "import-folder"),
@@ -212,10 +212,11 @@ namespace VisualPinball.Engine.DOF.Player
 				"ConfigToolKey", "import-config-tool", "Download and import"));
 
 		private static PluginSettingsSchema BuildSchema() => new PluginSettingsSchema(2,
-			new PluginSettingsGroup("Configuration", "What DOF drives your toys with: the files of the DOF Config Tool and your cabinet file. A new configuration applies from the next game.",
+			new PluginSettingsGroup("Configuration", "What DOF drives your toys with: the files of the DOF Config Tool, and how your boards are set up where DOF doesn't set them up itself. A new configuration applies from the next game.",
 				new PluginField("ActiveConfig", "Imported configuration", SettingKind.Info) { Provider = "configuration" },
 				new PluginField("Import", "Import", SettingKind.Action) { AttachTo = "ActiveConfig", Wizard = ImportWizard },
 				new PluginField("ShowImport", "Show details", SettingKind.Action) { Provider = "show-import", AttachTo = "ActiveConfig" },
+				new PluginField("LeaveBoardsToDof", "Let DOF set up the boards", SettingKind.Action) { Provider = "leave-boards-to-dof", AttachTo = "ActiveConfig" },
 				new PluginField("ClearConfig", "Clear configuration", SettingKind.Action) { Provider = "clear-config", AttachTo = "ActiveConfig" },
 				// what the import wizard asks for; the page doesn't show them
 				// a single file, such as Cabinet.xml, imports too: all files come second
@@ -232,10 +233,10 @@ namespace VisualPinball.Engine.DOF.Player
 				new PluginField("AllOff", "All off", SettingKind.Action) { Provider = "all-off", AttachTo = "Devices" },
 				new PluginField("ResetWiring", "Reset outputs", SettingKind.Action) { Provider = "reset-wiring", AttachTo = "Devices" },
 				new PluginField("Outputs", "Outputs", SettingKind.Outputs) { Provider = "outputs", FullWidth = true }),
-			new PluginSettingsGroup("Serial ports", "Changes the port of a controller in your cabinet file, for when the board got another port on this computer.",
+			new PluginSettingsGroup("Serial ports", "Changes the serial port of a board, such as an LED strip controller, for when it got another port on this computer.",
 				new PluginField("SerialControllers", "Serial controllers", SettingKind.Info) { Provider = "serial-ports" },
 				new PluginField("SerialOverrides", "Ports", SettingKind.Collection) { Default = new JArray(), FullWidth = true, AddLabel = "Add a controller",
-					Description = "A controller of your cabinet file, and the port to use. Applied to the active configuration and to every import.",
+					Description = "A board on a serial port, and the port to use. Applied to the active configuration and to every import.",
 					Children = new[] {
 						new PluginField("Controller", "Controller", SettingKind.Choice) { Default = "", Provider = "serial-controllers", Row = "port" },
 						new PluginField("Port", "Port", SettingKind.Choice) { Default = "", Provider = "serial-port-names", Row = "port" },
@@ -334,14 +335,14 @@ namespace VisualPinball.Engine.DOF.Player
 					foreach (var controller in catalog?.Controllers.Where(c => c.UsesSerialPort) ?? Enumerable.Empty<DofCatalogController>()) {
 						if (choices.All(c => c.Id != controller.Name)) {
 							choices.Add(new PluginChoice(controller.Name, $"{controller.Name} ({controller.Type})",
-								controller.SerialPort != null ? $"On {controller.SerialPort} in the active configuration." : "The cabinet file names no port for it yet."));
+								controller.SerialPort != null ? $"On {controller.SerialPort} in the active configuration." : "No port is set for it yet."));
 						}
 					}
-					// a port saved for a controller the cabinet no longer has stays, so removing it is the user's call
+					// a port saved for a board the configuration no longer has stays, so removing it is the user's call
 					foreach (var name in SerialOverrides(request.Settings).Keys.Where(n => choices.All(c => c.Id != n))) {
-						choices.Add(new PluginChoice(name, name + " (not in the cabinet file)", "The active cabinet file has no serial controller of this name."));
+						choices.Add(new PluginChoice(name, name + " (not in the configuration)", "The active configuration sets up no board of this name on a serial port."));
 					}
-					return new PluginChoiceCatalog(id, choices) { EmptyMessage = "Your cabinet file has no controller on a serial port." };
+					return new PluginChoiceCatalog(id, choices) { EmptyMessage = "None of your boards is set up on a serial port." };
 				}
 				case "serial-port-names": {
 					foreach (var (port, description) in SerialPortsOrNone()) {
@@ -418,10 +419,10 @@ namespace VisualPinball.Engine.DOF.Player
 			var records = (settings.Value("SerialOverrides") as JArray)?.Count ?? 0;
 			var hidden = serial.Count == 0 && records == 0 ? new[] { "SerialOverrides" } : Array.Empty<string>();
 			if (revision == null) {
-				return new PluginInfo("Import a DOF configuration first. Its cabinet file names the controllers on serial ports.", PluginInfoTone.Neutral) { HiddenFields = hidden };
+				return new PluginInfo("Import a DOF configuration first: it says which boards are on serial ports.", PluginInfoTone.Neutral) { HiddenFields = hidden };
 			}
 			if (serial.Count == 0) {
-				return new PluginInfo("Your cabinet file has no controller on a serial port, so there is nothing to change here.", PluginInfoTone.Neutral) { HiddenFields = hidden };
+				return new PluginInfo("None of your boards is set up on a serial port, so there is nothing to change here.", PluginInfoTone.Neutral) { HiddenFields = hidden };
 			}
 			var local = new HashSet<string>(SerialPortsOrNone().Select(p => p.Port), StringComparer.OrdinalIgnoreCase);
 			var lines = serial.Select(c => Line(c.Name, c.SerialPort == null ? $"No port yet ({c.Type})"
@@ -439,8 +440,8 @@ namespace VisualPinball.Engine.DOF.Player
 			using var lease = Store.AcquireForReading();
 			var revision = lease?.Revision;
 			if (revision == null) {
-				// Import alone: there is nothing to show or clear
-				return new PluginInfo("No configuration imported yet.", PluginInfoTone.Neutral) { HiddenFields = new[] { "ShowImport", "ClearConfig" } };
+				// Import alone: there is nothing to show, hand over or clear
+				return new PluginInfo("No configuration imported yet.", PluginInfoTone.Neutral) { HiddenFields = new[] { "ShowImport", "LeaveBoardsToDof", "ClearConfig" } };
 			}
 			var catalog = CatalogOf(revision);
 			var warnings = revision.CountWarnings();
@@ -450,14 +451,17 @@ namespace VisualPinball.Engine.DOF.Player
 				Line("Imported", When(revision) + (origin != null ? ", from " + origin : "")),
 				Line("Games", games == 1 ? "1 game" : $"{games} games"),
 				Line("Devices", catalog.Devices.Count == 0 ? "No ini files" : string.Join(", ", catalog.Devices.Select(d => $"{d.Number} ({d.FileName})"))),
-				Line("Cabinet", DescribeCabinet(revision, catalog)),
+				Line("Boards", DescribeBoards(revision, catalog)),
 			};
 			if (catalog.TableConfigs.Count > 0) {
 				lines.Add(Line("Table configs", $"{catalog.TableConfigs.Count}, kept but not loaded"));
 			}
+			// offered only where it changes something: boards DOF sets up itself, or a board VPE connects to its ini file
+			var plan = HandoverOf(revision, catalog);
+			var hidden = plan?.Changes == true || ConnectsABoard(catalog, plan) ? Array.Empty<string>() : new[] { "LeaveBoardsToDof" };
 			return warnings == 0
-				? new PluginInfo("Imported, without warnings", PluginInfoTone.Good, lines)
-				: new PluginInfo(warnings == 1 ? "Imported, with 1 warning. Show details lists it." : $"Imported, with {warnings} warnings. Show details lists them.", PluginInfoTone.Warning, lines);
+				? new PluginInfo("Imported, without warnings", PluginInfoTone.Good, lines) { HiddenFields = hidden }
+				: new PluginInfo(warnings == 1 ? "Imported, with 1 warning. Show details lists it." : $"Imported, with {warnings} warnings. Show details lists them.", PluginInfoTone.Warning, lines) { HiddenFields = hidden };
 		}
 
 		private PluginInfo DescribeDevices()
@@ -496,10 +500,13 @@ namespace VisualPinball.Engine.DOF.Player
 				return null;
 			}
 			var catalog = CatalogOf(revision);
+			// the boards the action connects, also those leaving the others to DOF lets it connect
+			var plan = HandoverOf(revision, catalog);
+			var byAction = catalog.Controllers.Where(c => c.LeftToDof || c.Connectable || ConnectedBy(plan, c) && FiresALoadedIni(catalog, c)).Select(c => (c.Type, c.Number));
 			return new BoardUse(catalog.HasCabinet, !catalog.HasCabinet || DofGameSetup.AutoConfigEnabled(revision),
 				catalog.Controllers.Select(c => (c.Type, c.Number)), catalog.Devices.Where(d => d.Loaded).Select(d => d.Number),
 				catalog.Devices.GroupBy(d => d.Number).ToDictionary(g => g.Key, g => g.First().FileName), catalog.Devices.Where(d => !d.Loaded).Select(d => d.Number),
-				catalog.EquivalentDevices);
+				catalog.EquivalentDevices, catalog.CabinetFile, byAction, plan?.TurnsOnAutoConfig == true);
 		}
 
 		/// <summary>
@@ -518,17 +525,30 @@ namespace VisualPinball.Engine.DOF.Player
 			public readonly HashSet<int> SkippedDevices;
 			/// <summary>The devices the cabinet file's LedWiz equivalents stand for, through which DOF fires their ini files; null if unknown.</summary>
 			public readonly HashSet<int> CabinetDevices;
+			/// <summary>The name of the cabinet file, such as <c>Cabinet.xml</c>.</summary>
+			public readonly string CabinetFile;
+			/// <summary>
+			/// The boards of the cabinet file that letting DOF set up the boards connects: those DOF then sets up itself
+			/// (<see cref="DofCatalogController.LeftToDof"/>), and those VPE connects (<see cref="DofCatalogController.Connectable"/>).
+			/// </summary>
+			private readonly HashSet<(string Type, int Number)> _connectedByAction;
+			/// <summary>Whether letting DOF set up the boards turns its own setup on, which the cabinet file turns off.</summary>
+			public readonly bool ActionTurnsOnAutoConfig;
 			private readonly IReadOnlyDictionary<int, string> _files;
 
 			public BoardUse(bool hasCabinet, bool autoConfig, IEnumerable<(string Type, int Number)> cabinetBoards, IEnumerable<int> iniDevices,
-				IReadOnlyDictionary<int, string> files = null, IEnumerable<int> skipped = null, IEnumerable<int> cabinetDevices = null)
+				IReadOnlyDictionary<int, string> files = null, IEnumerable<int> skipped = null, IEnumerable<int> cabinetDevices = null, string cabinetFile = null,
+				IEnumerable<(string Type, int Number)> connectedByAction = null, bool actionTurnsOnAutoConfig = true)
 			{
 				HasCabinet = hasCabinet;
+				ActionTurnsOnAutoConfig = actionTurnsOnAutoConfig;
 				AutoConfig = autoConfig;
 				CabinetBoards = new HashSet<(string, int)>(cabinetBoards);
 				IniDevices = new HashSet<int>(iniDevices);
 				SkippedDevices = new HashSet<int>(skipped ?? Enumerable.Empty<int>());
 				CabinetDevices = cabinetDevices == null ? null : new HashSet<int>(cabinetDevices);
+				CabinetFile = cabinetFile ?? "Cabinet.xml";
+				_connectedByAction = new HashSet<(string, int)>(connectedByAction ?? Enumerable.Empty<(string, int)>());
 				_files = files ?? new Dictionary<int, string>();
 			}
 
@@ -545,20 +565,33 @@ namespace VisualPinball.Engine.DOF.Player
 				if (!CabinetBoards.Any(board => board.Type == type)) {
 					return false;
 				}
-				// the numbers libdof's automatic setup gives the boards, the other way round
-				var number = device <= 0 ? -1 : type switch {
-					"LedWiz" => device,
-					"PacLed64" => device - 19,
-					"PacUIO" => device - 27,
-					_ => 0,
-				};
+				var number = NumberOf(type, device);
 				// a PacUIO's units start at 0, which is one of them, not its type alone
 				return number < 0 ? (bool?)null : (number == 0 && type != "PacUIO") || CabinetBoards.Contains((type, number));
 			}
+
+			/// <summary>
+			/// Whether letting DOF set up the boards connects the board to its ini file: every board of the cabinet file it can
+			/// be is one DOF then sets up itself, or VPE connects.
+			/// </summary>
+			public bool ConnectedByAction(string type, int device)
+			{
+				var number = NumberOf(type, device);
+				var named = CabinetBoards.Where(board => board.Type == type && (number < 0 || (number == 0 && type != "PacUIO") || board.Number == number)).ToList();
+				return named.Count > 0 && named.All(_connectedByAction.Contains);
+			}
+
+			// the numbers libdof's automatic setup gives the boards, the other way round; 0 for a type it tells apart by none
+			private static int NumberOf(string type, int device) => device <= 0 ? -1 : type switch {
+				"LedWiz" => device,
+				"PacLed64" => device - 19,
+				"PacUIO" => device - 27,
+				_ => 0,
+			};
 		}
 
 		/// <summary>
-		/// Whether a game sets the board up and what drives it, as its card says: set up by the cabinet file that names its type,
+		/// Whether a game sets the board up and what drives it, as its card says: as the cabinet file that names its type says,
 		/// or by DOF itself, and driven by the ini file of its number.
 		/// </summary>
 		internal static (string Text, PluginInfoTone Tone) Status(string type, int device, BoardUse use)
@@ -567,21 +600,26 @@ namespace VisualPinball.Engine.DOF.Player
 				return ("Not in use: no configuration is imported", PluginInfoTone.Neutral);
 			}
 			var named = use.HasCabinet ? use.Names(type, device) : false;
+			var file = use.CabinetFile;
 			if (named == true) {
 				// DOF fires an ini file through the LedWiz equivalent of its number, which a board the cabinet file names gets
-				// from the cabinet file alone: an import adds the one DOF would (DofImporter), one made before didn't
+				// from the cabinet file alone
 				if (device > 0 && use.CabinetDevices != null && use.IniDevices.Contains(device) && !use.CabinetDevices.Contains(device)) {
-					return ($"Named by your cabinet file, but nothing connects it to {use.FileOf(device)}, so games don't drive it. "
-						+ (ConnectedOnImport(type) ? "Import your configuration again and VPE connects them." : "Your cabinet file needs a LedWiz equivalent for it."),
+					// DOF connects it once the cabinet file no longer names it, or VPE does as DOF would; one its toys use stays
+					return ($"Named by {file}, but nothing connects it to {use.FileOf(device)}, so games don't drive it. "
+						+ (use.ConnectedByAction(type, device)
+							? "Let DOF set up the boards, under Configuration, to connect it."
+							: $"Only {file} can: it needs a LedWiz equivalent for device {device}."),
 						PluginInfoTone.Warning);
 				}
-				return ("Set up by your cabinet file", PluginInfoTone.Good);
+				return ($"Set up as {file} says", PluginInfoTone.Good);
 			}
 			if (named == null && !use.AutoConfig) {
-				return ("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral);
+				return ($"Set up as {file} says, if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral);
 			}
 			if (!use.AutoConfig) {
-				return ("Not set up: your cabinet file doesn't name it and turns DOF's own setup off", PluginInfoTone.Warning);
+				return ($"Not set up: {file} doesn't name it and turns DOF's own setup off."
+					+ (use.ActionTurnsOnAutoConfig ? " Let DOF set up the boards, under Configuration, to turn it on." : ""), PluginInfoTone.Warning);
 			}
 			var (from, to) = IniRange(type, device);
 			var files = use.IniDevices.Where(n => n >= from && n <= to).OrderBy(n => n).Select(use.FileOf).ToList();
@@ -603,9 +641,6 @@ namespace VisualPinball.Engine.DOF.Player
 				? $"Set up by DOF, and games drive it with {files[0]} if that is its unit"
 				: $"Set up by DOF, and games drive it with the one of {string.Join(", ", files)} of its unit", PluginInfoTone.Good);
 		}
-
-		// The boards an import connects to the ini file of their number where the cabinet file names them without (DofImporter).
-		private static bool ConnectedOnImport(string type) => type == "LedWiz" || type == "PacLed64" || type == "PacUIO" || type == "PacDrive";
 
 		// The ini devices a board can be: its own number, or the ones of its type where only the board knows its unit number.
 		private static (int From, int To) IniRange(string type, int device)
@@ -679,21 +714,67 @@ namespace VisualPinball.Engine.DOF.Player
 			}
 		}
 
-		private static string DescribeCabinet(DofRevision revision, DofCatalog catalog)
+		private static string DescribeBoards(DofRevision revision, DofCatalog catalog)
 		{
 			if (!catalog.HasCabinet) {
-				return "None, so DOF sets up the boards it finds itself. Hardware shows which.";
+				return "DOF sets up the boards it finds itself. Hardware shows which.";
 			}
 			// as a game reads it: the cabinet file the global config names, its root and AutoConfigEnabled as libdof finds them
 			var autoConfig = DofGameSetup.AutoConfigEnabled(revision);
-			var controllers = string.Join(", ", catalog.Controllers.Select(c => c.SerialPort != null ? $"{c.Name} on {c.SerialPort}" : c.Name));
+			var file = catalog.CabinetFile;
+			var boards = string.Join(", ", catalog.Controllers.Select(c => c.SerialPort != null ? $"{c.Name} on {c.SerialPort}" : c.Name));
 			if (catalog.Controllers.Count == 0) {
 				return autoConfig
-					? "One without controllers, so DOF sets up the boards it finds itself. Hardware shows which."
-					: "One without controllers, and it turns DOF's own setup off: DOF drives no board";
+					? "DOF sets up the boards it finds itself. Hardware shows which."
+					: $"None: {file} sets up no board, and turns DOF's own setup off";
 			}
-			return autoConfig ? controllers + ", and DOF sets up the other boards it finds itself" : controllers;
+			return autoConfig
+				? $"{boards} as {file} sets them up, and the other boards DOF finds itself"
+				: $"{boards} as {file} sets them up. {file} turns DOF's own setup off, so DOF sets up no other board";
 		}
+
+		/// <summary>
+		/// Whether letting DOF set up the boards connects a board of the cabinet file to its ini file, which nothing connects
+		/// it to: a configuration imported before VPE did so on the import.
+		/// </summary>
+		private static bool ConnectsABoard(DofCatalog catalog, DofBoardHandover plan = null)
+			=> catalog.Controllers.Any(c => (c.Connectable || ConnectedBy(plan, c)) && FiresALoadedIni(catalog, c) && !catalog.EquivalentDevices.Contains(c.Device));
+
+		// Whether leaving the boards to DOF lets VPE connect a board of the cabinet file.
+		private static bool ConnectedBy(DofBoardHandover plan, DofCatalogController controller)
+			=> plan != null && plan.ConnectedUnits.Contains((controller.Type, controller.Number));
+
+		// Whether a board stands for a device whose ini file libdof loads: connected to one it skips, it stays dark.
+		private static bool FiresALoadedIni(DofCatalog catalog, DofCatalogController controller)
+			=> controller.Device > 0 && catalog.Devices.Any(d => d.Number == controller.Device && d.Loaded);
+
+		/// <summary>What leaving the boards to DOF would change in a revision, read once per revision; null without a cabinet file.</summary>
+		private DofBoardHandover HandoverOf(DofRevision revision, DofCatalog catalog)
+		{
+			if (catalog.CabinetFile == null) {
+				return null;
+			}
+			lock (_catalogLock) {
+				if (_handover.Revision == revision.Id) {
+					return _handover.Plan;
+				}
+			}
+			DofBoardHandover plan;
+			try {
+				// the whole revision, as the action reads it: the global config decides whether the cabinet file goes
+				plan = DofImporter.PlanLeavingBoardsToDof(revision);
+			} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is FormatException || e is System.Xml.XmlException || e is DofException) {
+				Logger.Warn(e, "[DOF] Reading the board setup failed.");
+				plan = null;
+			}
+			lock (_catalogLock) {
+				_handover = (revision.Id, plan);
+			}
+			return plan;
+		}
+
+		// What leaving the boards to DOF would change in the revision of that id.
+		private (string Revision, DofBoardHandover Plan) _handover;
 
 		private static string When(DofRevision revision)
 			=> revision.CreatedUtc?.ToLocalTime().ToString("d MMM yyyy, HH:mm", CultureInfo.InvariantCulture) ?? revision.Id;
@@ -1831,6 +1912,7 @@ namespace VisualPinball.Engine.DOF.Player
 					case "import-folder": return Import(request.Settings.String("ImportFolder").Trim(), DofImportMode.Replace, request, "Choose the folder to import.");
 					case "import-config-tool": return ImportFromConfigTool(request, cancellation);
 					case "show-import": return ShowImport();
+					case "leave-boards-to-dof": return LeaveBoardsToDof(request);
 					case "clear-config": return ClearConfiguration(request);
 					case "apply-serial-overrides": return ApplySerialOverrides(request.Settings);
 					case "detect": return Detect();
@@ -1861,12 +1943,12 @@ namespace VisualPinball.Engine.DOF.Player
 			lock (_storeMove) {
 				var store = Store;
 				var replacing = AskBeforeReplacing(store, request, "import-" + mode + "\n" + source, mode == DofImportMode.Replace
-					? "Importing the folder replaces the whole configuration imported {0}, your cabinet file and LED strips included."
+					? "Importing the folder replaces the whole configuration imported {0}, how your boards and LED strips are set up included."
 					: single && source.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
-						? $"Importing {file} replaces all the ini files of the configuration imported {{0}}: a device it isn't the file of loses its own. Files it doesn't have stay, such as your cabinet file with its LED strips."
+						? $"Importing {file} replaces all the ini files of the configuration imported {{0}}: a device it isn't the file of loses its own. Files it doesn't have stay, such as how your boards and LED strips are set up."
 					: single
 						? $"Importing replaces {file} of the configuration imported {{0}}. Its other files stay."
-						: "Importing replaces the ini files of the configuration imported {0}, and the other files the import has. Files it doesn't have stay, such as your cabinet file with its LED strips.",
+						: "Importing replaces the ini files of the configuration imported {0}, and the other files the import has. Files it doesn't have stay, such as how your boards and LED strips are set up.",
 					out var agreed);
 				if (replacing != null) {
 					return replacing.Value;
@@ -1892,7 +1974,7 @@ namespace VisualPinball.Engine.DOF.Player
 			// asked before the download: nothing is fetched for an import the user doesn't want
 			var store = Store;
 			var replacing = AskBeforeReplacing(store, request, ConfigToolImport,
-				"The download replaces the ini files of the configuration imported {0}. Files it doesn't have stay, such as your cabinet file with its LED strips.",
+				"The download replaces the ini files of the configuration imported {0}. Files it doesn't have stay, such as how your boards and LED strips are set up.",
 				out var agreed);
 			if (replacing != null) {
 				return replacing.Value;
@@ -1978,7 +2060,7 @@ namespace VisualPinball.Engine.DOF.Player
 			if (!request.Confirmed) {
 				Volatile.Write(ref _clearAsked, agreed);
 				return PluginActionResult.Ask(new PluginConfirmation("Clear your DOF configuration?",
-					$"This removes the configuration imported {When(active)}, your cabinet file and LED strips included. DOF drives no toys from the next game until you import a configuration again. This can't be undone.",
+					$"This removes the configuration imported {When(active)}, how your boards and LED strips are set up included. DOF drives no toys from the next game until you import a configuration again. This can't be undone.",
 					"Clear"));
 			}
 			var asked = Interlocked.Exchange(ref _clearAsked, null);
@@ -1990,14 +2072,101 @@ namespace VisualPinball.Engine.DOF.Player
 			return new PluginActionResult(true, "Cleared. From the next game DOF drives no toys until you import a configuration.");
 		}
 
+		// The folder and configuration the last question about leaving the boards to DOF was about.
+		private string _leaveAsked;
+
+		/// <summary>
+		/// Leaves the boards DOF sets up itself to DOF in the active configuration (<see cref="DofImporter.LeaveBoardsToDof"/>),
+		/// once the user agreed to what changes.
+		/// </summary>
+		private PluginActionResult LeaveBoardsToDof(PluginChoiceRequest request)
+		{
+			var store = Store;
+			string id, file;
+			DofBoardHandover plan;
+			HashSet<(string, int)> lit;
+			using (var lease = store.AcquireForReading()) {
+				var revision = lease?.Revision;
+				if (revision == null) {
+					return new PluginActionResult(false, "No DOF configuration is imported.");
+				}
+				var catalog = CatalogOf(revision);
+				file = catalog.CabinetFile;
+				if (file == null) {
+					return new PluginActionResult(false, "DOF already sets up all your boards itself.");
+				}
+				id = revision.Id;
+				plan = HandoverOf(revision, catalog);
+				// the boards whose ini file libdof loads: connected to one it skips, a board stays dark
+				lit = new HashSet<(string, int)>(catalog.Controllers.Where(c => FiresALoadedIni(catalog, c)).Select(c => (c.Type, c.Number)));
+			}
+			var agreed = store.Root + "\n" + id;
+			if (!request.Confirmed) {
+				Volatile.Write(ref _leaveAsked, agreed);
+				return PluginActionResult.Ask(new PluginConfirmation("Let DOF set up your boards?", Handover(plan, file, lit), "Let DOF set them up"));
+			}
+			lock (_storeMove) {
+				// only what the question was about: not a configuration imported since
+				if (Interlocked.Exchange(ref _leaveAsked, null) != agreed || !ReferenceEquals(Store, store) || store.Active?.Id != id) {
+					return new PluginActionResult(false, "The configuration changed meanwhile. Look at it again, then try again.");
+				}
+				// the revision the user agreed to: not one a serial port edit made active since
+				var report = new DofImporter(store).LeaveBoardsToDof(id);
+				Logger.Info("[DOF] Boards left to DOF:\n" + report);
+				if (!report.Accepted) {
+					return new PluginActionResult(false, "Nothing changed: " + (report.RejectionReason ?? "the configuration could not be published."));
+				}
+				var message = new StringBuilder(plan?.RemovesCabinet == true
+					? "Done. From the next game DOF sets up all your boards itself."
+					: "Done. It applies from the next game.");
+				AppendWarnings(message, report);
+				return new PluginActionResult(true, message.ToString());
+			}
+		}
+
+		/// <summary>What leaving the boards to DOF changes, as the question says it.</summary>
+		internal static string Handover(DofBoardHandover plan, string file, ISet<(string, int)> lit = null)
+		{
+			// the boards it connects whose ini file libdof loads, which the action lights
+			var connected = plan == null ? new List<string>()
+				: plan.ConnectedBoards.Where((_, i) => lit == null || lit.Contains(plan.ConnectedUnits[i])).ToList();
+			var connects = connected.Count > 0
+				? $"VPE connects {List(connected)} to {(connected.Count == 1 ? "its ini file" : "their ini files")}, as DOF does for the boards it sets up itself. "
+				: "";
+			if (plan == null || !plan.Changes) {
+				return connects.Length > 0
+					? connects + "It applies from the next game."
+					: $"VPE connects the boards {file} names to their ini files where nothing does, as DOF does for the boards it sets up itself. It applies from the next game.";
+			}
+			var text = new StringBuilder();
+			if (plan.Boards.Count > 0) {
+				var them = plan.Boards.Count == 1 ? "it" : "them";
+				text.Append($"DOF sets up {List(plan.Boards)} itself when it finds {them}, so {file} no longer names {them}. ");
+			}
+			if (plan.TurnsOnAutoConfig) {
+				text.Append($"DOF also sets up the other boards it finds, which {file} turns off. ");
+			}
+			text.Append(connects);
+			text.Append(plan.RemovesCabinet
+				? $"Nothing is left that only {file} sets up, so the configuration keeps no {file}."
+				: plan.KeptBoards.Count > 0
+					? $"{file} keeps setting up {List(plan.KeptBoards)}, and what else only it sets up, such as LED strips."
+					: $"{file} keeps what only it sets up, such as LED strips.");
+			return text.Append(" It applies from the next game.").ToString();
+		}
+
+		private static string List(IReadOnlyList<string> items)
+			=> items.Count <= 1 ? string.Join("", items) : string.Join(", ", items.Take(items.Count - 1)) + " and " + items[items.Count - 1];
+
 		private static PluginActionResult Imported(DofImportReport report, IReadOnlyDictionary<string, string> overrides, string done)
 		{
 			if (!report.Accepted) {
 				return new PluginActionResult(false, "Not imported: " + (report.RejectionReason ?? "the configuration could not be published."));
 			}
 			var message = new StringBuilder(done + " It applies from the next game.");
-			if (overrides.Count > 0) {
-				message.Append(" Your serial ports were applied where the cabinet has those controllers.");
+			// where they weren't, a warning says why
+			if (overrides.Count > 0 && report.SerialPortsApplied) {
+				message.Append(" Your serial ports were applied to the boards that have them.");
 			}
 			AppendWarnings(message, report);
 			return new PluginActionResult(true, message.ToString());
@@ -2039,10 +2208,14 @@ namespace VisualPinball.Engine.DOF.Player
 			if (overrides.Count == 0) {
 				return new PluginActionResult(false, "Add a controller and its port first.");
 			}
-			if (Store.Active == null) {
-				return new PluginActionResult(false, "Import a DOF configuration first. The ports are applied to it.");
+			DofImportReport report;
+			// one change of the configuration at a time, as an import or letting DOF set up the boards
+			lock (_storeMove) {
+				if (Store.Active == null) {
+					return new PluginActionResult(false, "Import a DOF configuration first. The ports are applied to it.");
+				}
+				report = new DofImporter(Store).ApplySerialOverrides(overrides);
 			}
-			var report = new DofImporter(Store).ApplySerialOverrides(overrides);
 			Logger.Info("[DOF] Serial ports:\n" + report);
 			if (!report.Accepted) {
 				return new PluginActionResult(false, "Not applied: " + report.RejectionReason);

@@ -295,34 +295,33 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 				new DofPlugin.DofRowPorts(30, "t2", "directoutputconfig30.ini", new[] { (1, 3) }),
 			};
 			var devices = new[] { new DofDevicePorts(51, new string('o', 16)) };
-			Assert.That(DofPlugin.Unreachable(rows, devices, false), Is.EqualTo(new[] {
+			Assert.That(DofPlugin.Unreachable(rows, devices, null), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig51.ini puts toys on ports 17-20, 22 of device 51, which drive nothing (device 51 goes up to port 16), so those toys "
-					+ "don't fire. Without a cabinet file DOF sets up a board with the outputs it has; a cabinet file can give the device more.",
-				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: there is no cabinet file, and DOF "
-					+ "found no board that is device 30.",
+					+ "don't fire. DOF set up the board of device 51 with the outputs the board has.",
+				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: DOF found no board that is device 30.",
 			}));
 			// what a cabinet file maps fires; a toy a column's first port names takes the whole column
 			devices = new[] { new DofDevicePorts(51, new string('o', 20) + "tt"), new DofDevicePorts(30, "t") };
-			Assert.That(DofPlugin.Unreachable(rows, devices, true), Is.Empty);
-			Assert.That(DofPlugin.Unreachable(rows, new[] { new DofDevicePorts(51, new string('o', 16) + "-o-ooo") }, true), Is.EqualTo(new[] {
+			Assert.That(DofPlugin.Unreachable(rows, devices, "Cabinet.xml"), Is.Empty);
+			Assert.That(DofPlugin.Unreachable(rows, new[] { new DofDevicePorts(51, new string('o', 16) + "-o-ooo") }, "Cabinet.xml"), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig51.ini puts toys on ports 17, 19 of device 51, which drive nothing (device 51 goes up to port 22), so those toys don't fire.",
-				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: neither the cabinet file nor a board "
+				"DOF row t2 of directoutputconfig30.ini puts toys on device 30, which DOF did not set up, so none of them fire: neither Cabinet.xml nor a board "
 					+ "DOF found sets up a device 30.",
 			}));
 			// a colour on outputs needs all three; past a truncated description nothing is said
 			var colour = new[] { new DofPlugin.DofRowPorts(1, "t2", "directoutputconfig.ini", new[] { (1, 3), (4, 3) }) };
-			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo") }, true), Is.EqualTo(new[] {
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo") }, "Cabinet.xml"), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig.ini puts toys on port 6 of device 1, which drive nothing (device 1 goes up to port 5), so those toys don't fire.",
 			}));
-			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo+") }, true), Is.Empty);
-			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "o-oooo+") }, true), Is.EqualTo(new[] {
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooooo+") }, "Cabinet.xml"), Is.Empty);
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "o-oooo+") }, "Cabinet.xml"), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig.ini puts toys on port 2 of device 1, which drive nothing (the description of device 1 ends at port 6), so those toys don't fire.",
 			}));
 			// a colour across the end of a truncated description: its described ports still count
-			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "oooo-+") }, true), Is.EqualTo(new[] {
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "oooo-+") }, "Cabinet.xml"), Is.EqualTo(new[] {
 				"DOF row t2 of directoutputconfig.ini puts toys on port 5 of device 1, which drive nothing (the description of device 1 ends at port 5), so those toys don't fire.",
 			}));
-			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooot-+") }, true), Is.Empty);
+			Assert.That(DofPlugin.Unreachable(colour, new[] { new DofDevicePorts(1, "ooot-+") }, "Cabinet.xml"), Is.Empty);
 
 			// 0, OFF and only those fire nothing, whatever follows them; a colour takes three ports
 			row = DofIniRow.Parse("[Config DOF]\nr,OFF 100,0/0,S1 Red,0 50,S2\n", "r");
@@ -347,23 +346,23 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(Pulse(host, "1:7").Message, Is.EqualTo("On device 1, output 7 is connected to no controller output. A game can't fire it either."));
 			Assert.That(Pulse(host, "1:9").Message, Is.EqualTo("Device 1 goes up to output 7, so there is no output 9. A game can't fire it either."));
 			native.Ports = new DofDevicePorts[0];
-			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: the cabinet file sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
+			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: Cabinet.xml sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
 			// a board that isn't there takes no part: that is what is said, not that no controller did
 			native.Units = new string[0];
 			native.Started = new DofController[0];
-			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: the cabinet file sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
+			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("DOF has no device 1: Cabinet.xml sets up no device 1, and DOF set up none for a board it found. A game can't fire its outputs either."));
 			native.Ports = new[] { new DofDevicePorts(1, "o") };
 			Assert.That(Pulse(host, "1:1").Message, Is.EqualTo("No controller took part, so nothing was turned on."));
 
 			// without a cabinet file, DOF sets up the boards it finds
-			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], false, 51, 22, 22), Is.EqualTo("DOF has no device 51: it found no board that is device 51 "
-				+ "(a Pinscape is device 50 plus its unit number, so this is unit 1), and without a cabinet file it sets up only the boards it finds. A game can't fire its outputs either."));
-			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], false, 30, 1, 1), Is.EqualTo("DOF has no device 30: it found no board that is device 30, "
-				+ "and without a cabinet file it sets up only the boards it finds. A game can't fire its outputs either."));
-			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, new string('o', 16)) }, false, 51, 22, 5),
+			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], null, 51, 22, 22), Is.EqualTo("DOF has no device 51: it found no board that is device 51 "
+				+ "(a Pinscape is device 50 plus its unit number, so this is unit 1). A game can't fire its outputs either."));
+			Assert.That(DofPortTest.NotSettable(new DofDevicePorts[0], null, 30, 1, 1), Is.EqualTo("DOF has no device 30: it found no board that is device 30. "
+				+ "A game can't fire its outputs either."));
+			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, new string('o', 16)) }, null, 51, 22, 5),
 				Is.EqualTo("Device 51 goes up to port 16, so there is no port 22 (wired to output 5). A game can't fire it either."));
-			Assert.That(DofPortTest.NotSettable(null, false, 51, 22, 22), Is.EqualTo("Device 51 has no output 22 DOF can set."), "DOF couldn't say");
-			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, "ooooooo+") }, false, 51, 8, 8), Is.EqualTo("Device 51 has no output 8 DOF can set."), "nor past what it describes");
+			Assert.That(DofPortTest.NotSettable(null, null, 51, 22, 22), Is.EqualTo("Device 51 has no output 22 DOF can set."), "DOF couldn't say");
+			Assert.That(DofPortTest.NotSettable(new[] { new DofDevicePorts(51, "ooooooo+") }, null, 51, 8, 8), Is.EqualTo("Device 51 has no output 8 DOF can set."), "nor past what it describes");
 		}
 
 		[Test]
@@ -911,7 +910,7 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			host.Import(362, "vpetest,S1");
 			var info = host.Factory.DescribeAsync("serial-ports", Request(), CancellationToken.None).Result;
 			Assert.That(info.HiddenFields, Is.EqualTo(new[] { "SerialOverrides" }), "nothing to change without serial controllers");
-			Assert.That(info.Summary, Does.Contain("no controller on a serial port"));
+			Assert.That(info.Summary, Is.EqualTo("None of your boards is set up on a serial port, so there is nothing to change here."));
 			var saved = new JObject { ["SerialOverrides"] = new JArray(new JObject { ["Controller"] = "Teensy", ["Port"] = "COM9" }) };
 			Assert.That(host.Factory.DescribeAsync("serial-ports", Request(saved), CancellationToken.None).Result.HiddenFields, Is.Empty, "saved ports stay to be removed");
 			var unfinished = new JObject { ["SerialOverrides"] = new JArray(new JObject { ["Controller"] = "Teensy", ["Port"] = "" }) };
@@ -1027,14 +1026,14 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			result = RunAction(host, "all-off");
 			Assert.That(result.Success, Is.False);
 			Assert.That(result.Message, Is.EqualTo("DOF sent \"off\" to the outputs of the controllers it started: 1 controller confirmed sending it. "
-				+ "The cabinet also names Teensy, which DOF did not start: its outputs may still be on."));
+				+ "Cabinet.xml also sets up Teensy, which DOF did not start: its outputs may still be on."));
 
 			var none = new RecordingTestNative { Units = new string[0], Started = new DofController[0] };
 			host.Factory.TestNativeFactory = _ => none;
 			result = RunAction(host, "all-off");
 			Assert.That(result.Success, Is.False);
 			Assert.That(result.Message, Is.EqualTo("No controller took part, so DOF turned nothing off. "
-				+ "The cabinet also names ArtNet 1 and Teensy, which DOF did not start: their outputs may still be on."));
+				+ "Cabinet.xml also sets up ArtNet 1 and Teensy, which DOF did not start: their outputs may still be on."));
 		}
 
 		[Test]
@@ -1569,10 +1568,13 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 
 			// a cabinet file sets up the boards it names; the others only while DOF's own setup is on
 			var ledWiz1 = new[] { ("LedWiz", 1) };
-			Assert.That(DofPluginFactory.Status("LedWiz", 1, Use(true, false, ledWiz1)), Is.EqualTo(("Set up by your cabinet file", PluginInfoTone.Good)));
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, Use(true, false, ledWiz1)), Is.EqualTo(("Set up as Cabinet.xml says", PluginInfoTone.Good)));
 			Assert.That(DofPluginFactory.Status("PacDrive", 19, Use(true, true, ledWiz1, 19)).Tone, Is.EqualTo(PluginInfoTone.Good));
 			Assert.That(DofPluginFactory.Status("PacDrive", 19, Use(true, false, ledWiz1, 19)),
-				Is.EqualTo(("Not set up: your cabinet file doesn't name it and turns DOF's own setup off", PluginInfoTone.Warning)));
+				Is.EqualTo(("Not set up: Cabinet.xml doesn't name it and turns DOF's own setup off. Let DOF set up the boards, under Configuration, to turn it on.", PluginInfoTone.Warning)));
+			// no action to point to where it would leave the cabinet file as it is
+			Assert.That(DofPluginFactory.Status("PacDrive", 19, new DofPluginFactory.BoardUse(true, false, ledWiz1, new[] { 19 }, actionTurnsOnAutoConfig: false)).Text,
+				Is.EqualTo("Not set up: Cabinet.xml doesn't name it and turns DOF's own setup off."));
 			// by its number where libdof goes by one: LedWiz 2 isn't the cabinet file's LedWiz 1, PacLed64 Id 2 is device 21
 			Assert.That(DofPluginFactory.Status("LedWiz", 2, Use(true, false, ledWiz1, 2)).Tone, Is.EqualTo(PluginInfoTone.Warning));
 			Assert.That(DofPluginFactory.Status("PacLed64", 21, Use(true, false, new[] { ("PacLed64", 2) })).Tone, Is.EqualTo(PluginInfoTone.Good));
@@ -1587,15 +1589,25 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 				Is.EqualTo(("Set up by DOF, but nothing drives it: DOF skips directoutputconfig51.ini, which has no colours or no rows", PluginInfoTone.Warning)));
 			// only a Pinscape knows its unit
 			Assert.That(DofPluginFactory.Status("Pinscape", -1, Use(true, false, new[] { ("Pinscape", 1) }, 51)),
-				Is.EqualTo(("Set up by your cabinet file if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral)));
+				Is.EqualTo(("Set up as Cabinet.xml says, if it names this board's unit; DOF's own setup is off", PluginInfoTone.Neutral)));
 
 			// named, but no LedWiz equivalent connects it to its ini file: games don't drive it
 			var files = new Dictionary<int, string> { [1] = "directoutputconfig.ini" };
-			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new int[0])),
-				Is.EqualTo(("Named by your cabinet file, but nothing connects it to directoutputconfig.ini, so games don't drive it. Import your configuration again and VPE connects them.",
+			// DOF connects it once the cabinet file no longer names it, unless the cabinet file uses it, or gives it a setting of its own
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new int[0], "cabinet.xml", ledWiz1)),
+				Is.EqualTo(("Named by cabinet.xml, but nothing connects it to directoutputconfig.ini, so games don't drive it. Let DOF set up the boards, under Configuration, to connect it.",
 					PluginInfoTone.Warning)));
+			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new int[0])),
+				Is.EqualTo(("Named by Cabinet.xml, but nothing connects it to directoutputconfig.ini, so games don't drive it. Only Cabinet.xml can: it needs a LedWiz equivalent for device 1.",
+					PluginInfoTone.Warning)));
+			// a type DOF tells apart by none: all the cabinet file names of it must be left to DOF
+			var pinscapes = new[] { ("Pinscape", 1), ("Pinscape", 2) };
+			Assert.That(DofPluginFactory.Status("Pinscape", 51, new DofPluginFactory.BoardUse(true, true, pinscapes, new[] { 51 }, null, null, new int[0], null, new[] { ("Pinscape", 1) })).Text,
+				Does.EndWith("Only Cabinet.xml can: it needs a LedWiz equivalent for device 51."));
+			Assert.That(DofPluginFactory.Status("Pinscape", 51, new DofPluginFactory.BoardUse(true, true, pinscapes, new[] { 51 }, null, null, new int[0], null, pinscapes)).Text,
+				Does.EndWith("Let DOF set up the boards, under Configuration, to connect it."));
 			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new[] { 1 }, files, null, new[] { 1 })),
-				Is.EqualTo(("Set up by your cabinet file", PluginInfoTone.Good)));
+				Is.EqualTo(("Set up as Cabinet.xml says", PluginInfoTone.Good)));
 			Assert.That(DofPluginFactory.Status("LedWiz", 1, new DofPluginFactory.BoardUse(true, true, ledWiz1, new int[0], files, null, new int[0])).Tone,
 				Is.EqualTo(PluginInfoTone.Good), "without an ini file, nothing would drive it either way");
 		}
@@ -1642,8 +1654,8 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			var none = host.Factory.RunActionAsync("clear-config", Request(), CancellationToken.None).Result;
 			Assert.That((none.Success, none.Confirmation), Is.EqualTo((false, (PluginConfirmation)null)), "nothing to clear, nothing to ask");
 			var info = host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Result;
-			// Import alone: nothing to show or clear
-			Assert.That(info.HiddenFields, Does.Contain("ClearConfig").And.Contain("ShowImport"));
+			// Import alone: nothing to show, hand over or clear
+			Assert.That(info.HiddenFields, Does.Contain("ClearConfig").And.Contain("ShowImport").And.Contain("LeaveBoardsToDof"));
 
 			host.Import(382, "vpetest,S1");
 			var active = host.Factory.Store.Active;
@@ -1668,6 +1680,51 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			var again = host.Factory.RunActionAsync("clear-config", Request(confirmed: true), CancellationToken.None).Result;
 			Assert.That(again.Success, Is.False);
 			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(since));
+		}
+
+		[Test]
+		public void LetsDofSetUpTheBoardsOnceTheUserAgreed()
+		{
+			var host = Host();
+			Assert.That(host.Factory.RunActionAsync("leave-boards-to-dof", Request(), CancellationToken.None).Result.Success, Is.False, "nothing imported");
+			// the host's cabinet file turns DOF's own setup off, and sets up an Art-Net controller only a cabinet file can
+			host.Import(384, "vpetest,S1");
+			var active = host.Factory.Store.Active;
+			var info = host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Result;
+			Assert.That(info.HiddenFields, Is.Empty);
+			Assert.That(info.Lines.Single(l => l.Key == "Boards").Value, Is.EqualTo("ArtNet 1 as Cabinet.xml sets them up. Cabinet.xml turns DOF's own setup off, so DOF sets up no other board"));
+
+			var asked = host.Factory.RunActionAsync("leave-boards-to-dof", Request(), CancellationToken.None).Result;
+			Assert.That(asked.Confirmation, Is.Not.Null);
+			Assert.That(asked.Confirmation.ConfirmLabel, Is.EqualTo("Let DOF set them up"));
+			Assert.That(asked.Confirmation.Message, Is.EqualTo("DOF also sets up the other boards it finds, which Cabinet.xml turns off. "
+				+ "Cabinet.xml keeps setting up ArtNet 1, and what else only it sets up, such as LED strips. It applies from the next game."));
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(active.Id), "asking changes nothing");
+
+			var done = host.Factory.RunActionAsync("leave-boards-to-dof", Request(confirmed: true), CancellationToken.None).Result;
+			Assert.That(done.Success, Is.True, done.Message);
+			Assert.That(host.Factory.Store.Active.Id, Is.Not.EqualTo(active.Id));
+			info = host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Result;
+			Assert.That(info.HiddenFields, Does.Contain("LeaveBoardsToDof"), "nothing more to leave to DOF");
+			Assert.That(info.Lines.Single(l => l.Key == "Boards").Value, Is.EqualTo("ArtNet 1 as Cabinet.xml sets them up, and the other boards DOF finds itself"));
+
+			// the question was about the configuration it changed: confirming again changes nothing imported since
+			host.Import(384, "vpetest,S2");
+			var since = host.Factory.Store.Active.Id;
+			var again = host.Factory.RunActionAsync("leave-boards-to-dof", Request(confirmed: true), CancellationToken.None).Result;
+			Assert.That(again.Success, Is.False);
+			Assert.That(host.Factory.Store.Active.Id, Is.EqualTo(since));
+		}
+
+		[Test]
+		public void SaysWhatLeavingTheBoardsToDofChanges()
+		{
+			Assert.That(DofPluginFactory.Handover(null, "Cabinet.xml"), Does.StartWith("VPE connects the boards Cabinet.xml names to their ini files"));
+			// and the boards it connects, which leaving the others to DOF lets it
+			var plan = new DofBoardHandover(new[] { "LedWiz 01" }, true, false, Array.Empty<string>(), null).Connecting(new[] { "Left" }, new[] { ("LedWiz", 2) });
+			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml"), Does.Contain("VPE connects Left to its ini file"));
+			// but not to one libdof skips, where it stays dark
+			Assert.That(DofPluginFactory.Handover(plan, "Cabinet.xml", new HashSet<(string, int)>()), Does.Not.Contain("VPE connects"));
 		}
 
 		[Test]
