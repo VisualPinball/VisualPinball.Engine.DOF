@@ -769,6 +769,19 @@ namespace VisualPinball.Engine.DOF.Test
 				.Replace("</Outputs>", "<LedWizEquivalentOutput><OutputName>Other</OutputName><LedWizEquivalentOutputNumber>4old</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs>");
 			Accepted(_importer.Import(Folder("Twice", ("Config/cabinet.xml", twice), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
 			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().Ports[3], Is.EqualTo("Undercab"));
+			// also where the first output of the number is no strip's
+			var board = cabinet.Replace("<Outputs>", "<Outputs><LedWizEquivalentOutput><OutputName>LedWiz 01.01</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput>");
+			Accepted(_importer.Import(Folder("Board", ("Config/cabinet.xml", board), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().RgbPorts, Is.Empty);
+			// and the name of that first output as libdof reads it, up to a comment
+			var comment = cabinet.Replace("<OutputName>Undercab<", "<OutputName>Undercab<!-- note -->old<")
+				.Replace("</Outputs>", "<LedWizEquivalentOutput><OutputName>Other</OutputName><LedWizEquivalentOutputNumber>4</LedWizEquivalentOutputNumber></LedWizEquivalentOutput></Outputs>");
+			Accepted(_importer.Import(Folder("Comment", ("Config/cabinet.xml", comment), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().RgbPorts, Is.EqualTo(new[] { 4 }));
+			// and only the first equivalent of a device maps it, even one without outputs
+			var first = cabinet.Replace("<LedWizEquivalent>", "<LedWizEquivalent><Name>First</Name><LedWizNumber>30</LedWizNumber><Outputs /></LedWizEquivalent><LedWizEquivalent>");
+			Accepted(_importer.Import(Folder("First", ("Config/cabinet.xml", first), ("Config/directoutputconfig30.ini", Header + "#\"Rom\",\"Knocker\"\r\nrom,S1,0,0,0,0,0\r\n"))));
+			Assert.That(DofCatalog.Load(_store.Active).Devices.Single().RgbPorts, Is.Empty);
 
 			// a space written as a reference before the number is none to std::stoi, so libdof drops the equivalent
 			var path = Path.Combine(_dir, "space.xml");

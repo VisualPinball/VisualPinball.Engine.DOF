@@ -349,8 +349,8 @@ namespace VisualPinball.Engine.DOF.Configuration
 				strips[name] = new DofCatalogStrip(name, Math.Max(0, width), Math.Max(0, height), DofXml.Value(toy, "LedStripArrangement")?.Trim());
 			}
 			foreach (var (device, number, output) in EquivalentOutputs(toys)) {
-				// the first output of a number is the one libdof drives
-				if (!result.ContainsKey((device, number)) && strips.TryGetValue(DofXml.Value(output, "OutputName")?.Trim() ?? "", out var strip)) {
+				// the name as libdof reads it, up to a comment
+				if (strips.TryGetValue(DofXml.Text(DofXml.FirstChild(output, "OutputName"))?.Trim() ?? "", out var strip)) {
 					result[(device, number)] = strip;
 				}
 			}
@@ -370,17 +370,21 @@ namespace VisualPinball.Engine.DOF.Configuration
 
 		/// <summary>
 		/// The outputs of the LedWiz equivalents libdof loads (<see cref="CabinetDevices"/>), with their device and output
-		/// numbers read as it reads them (<c>std::stoi</c>).
+		/// numbers read as it reads them (<c>std::stoi</c>): of a device, only those of its first equivalent, which is the one
+		/// a port is found on, even one without outputs; and of a number, only its first output, which is the one driven.
 		/// </summary>
 		private static IEnumerable<(int Device, int Number, System.Xml.Linq.XElement Output)> EquivalentOutputs(IEnumerable<System.Xml.Linq.XElement> toys)
 		{
+			var devices = new HashSet<int>();
 			foreach (var toy in toys.Where(t => DofXml.LiteralName(t) == "LedWizEquivalent" && DofXml.LoadsEquivalent(t))) {
 				var device = DofXml.EquivalentDevice(toy);
-				if (device < 0) {
+				if (device < 0 || !devices.Add(device)) {
 					continue;
 				}
+				var numbers = new HashSet<int>();
 				foreach (var output in DofXml.Children(DofXml.FirstChild(toy, "Outputs"), "LedWizEquivalentOutput")) {
-					if (DofXml.Stoi(DofXml.Text(DofXml.FirstChild(output, "LedWizEquivalentOutputNumber")), out var number) && number > 0 && number <= MaxCabinetOutput) {
+					if (DofXml.Stoi(DofXml.Text(DofXml.FirstChild(output, "LedWizEquivalentOutputNumber")), out var number) && number > 0 && number <= MaxCabinetOutput
+						&& numbers.Add(number)) {
 						yield return (device, number, output);
 					}
 				}
