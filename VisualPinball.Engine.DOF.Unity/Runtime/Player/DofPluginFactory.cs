@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -411,16 +412,24 @@ namespace VisualPinball.Engine.DOF.Player
 		private PluginInfo Describe(string provider, PluginChoiceRequest request, CancellationToken cancellation)
 		{
 			cancellation.ThrowIfCancellationRequested();
-			PluginInfo info;
 			switch (provider) {
-				case "configuration": info = DescribeConfiguration(); break;
-				case "devices": info = NoteBoards(DescribeDevices()); break;
+				case "configuration":
+				case "devices":
+					PluginInfo info;
+					Exception failed = null;
+					try {
+						info = provider == "configuration" ? DescribeConfiguration() : DescribeDevices();
+					} catch (Exception e) {
+						failed = e;
+						throw;
+					} finally {
+						// what the page shows is what a report sent from it says, also where it could not show it
+						NoteConfiguration(provider, failed);
+					}
+					return provider == "devices" ? NoteBoards(info) : info;
 				case "serial-ports": return DescribeSerialPorts(request.Settings);
 				default: return new PluginInfo("");
 			}
-			// what the page shows is what a report sent from it says
-			NoteConfiguration();
-			return info;
 		}
 
 		/// <summary>
@@ -1452,11 +1461,11 @@ namespace VisualPinball.Engine.DOF.Player
 					var result = PulsePort(output, leases, cancellation);
 					// what the test said, for a report; device:port, as the page names the output
 					Logger.Info($"[DOF] Test of {output}: {result.Message}");
-					NoteTest(output, result.Message);
+					NoteTest(output, result.Success, result.Message);
 					return result;
 				} catch (DofException e) {
 					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
-					NoteTest(output, "failed: " + e.Message);
+					NoteTest(output, false, e.Message);
 					return new PluginActionResult(false, e.Message);
 				}
 			}, cancellation);
@@ -2301,6 +2310,8 @@ namespace VisualPinball.Engine.DOF.Player
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _detectionNote;
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _boardsNote;
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _testNote;
+		// the name of the configuration's cabinet file, as the last note of the configuration found it
+		private volatile string _cabinetFile;
 
 		// The most characters of one line of the section, the most boards, and the most bytes of all of it as JSON: an
 		// error report shows 8 KiB of a section.
@@ -2341,7 +2352,9 @@ namespace VisualPinball.Engine.DOF.Player
 		/// the ini files with the device numbers the outputs and their tests go by. Called by what the pages do, off the
 		/// main thread, since it reads the configuration.
 		/// </summary>
-		private void NoteConfiguration()
+		/// <param name="page">The page that could not be shown, with <paramref name="failed"/>.</param>
+		/// <param name="failed">Why the page could not be shown, or null.</param>
+		private void NoteConfiguration(string page = null, Exception failed = null)
 		{
 			var lines = new List<KeyValuePair<string, string>>();
 			try {
@@ -2352,6 +2365,7 @@ namespace VisualPinball.Engine.DOF.Player
 					lines.Add(Line("configuration", "none imported"));
 				} else {
 					var catalog = CatalogOf(revision);
+					_cabinetFile = catalog.HasCabinet ? catalog.CabinetFile : null;
 					var origin = revision.ReadOrigin();
 					lines.Add(Line("configuration", $"revision {revision.Id}{OriginKind(origin)}"));
 					lines.Add(Line("configuration.cabinet", !catalog.HasCabinet ? "no cabinet file: DOF sets up the boards it finds itself"
@@ -2371,7 +2385,10 @@ namespace VisualPinball.Engine.DOF.Player
 				lines.Clear();
 				// by its type and code, which tell a locked file from a missing one: the message may have a path with the
 				// user's name in it, where a redaction that knows only the home folder doesn't find it
-				lines.Add(Line("configuration", $"could not be read: {e.GetType().Name} (0x{e.HResult.ToString("X8", CultureInfo.InvariantCulture)})"));
+				lines.Add(Line("configuration", $"could not be read: {Failure(e)}"));
+			}
+			if (failed != null) {
+				lines.Add(Line("configuration.page", $"the {page} page could not be shown: {Failure(failed)}"));
 			}
 			_configurationNote = lines;
 		}
@@ -2425,7 +2442,7 @@ namespace VisualPinball.Engine.DOF.Player
 		{
 			var cards = info.Cards ?? Array.Empty<PluginInfoCard>();
 			var lines = cards.Take(MaxNoteBoards).Select((card, i) => Line("board." + (i + 1).ToString("00", CultureInfo.InvariantCulture),
-				Short($"{card.Title}{(string.IsNullOrEmpty(card.Badge) ? "" : " (" + card.Badge + ")")}: {(string.IsNullOrEmpty(card.Status) ? "no status" : card.Status)}"))).ToList();
+				Short(Scrub($"{card.Title}{(string.IsNullOrEmpty(card.Badge) ? "" : " (" + card.Badge + ")")}: {(string.IsNullOrEmpty(card.Status) ? "no status" : card.Status)}", _cabinetFile)))).ToList();
 			if (cards.Count > MaxNoteBoards) {
 				lines.Add(Line("board.more", $"and {cards.Count - MaxNoteBoards} more"));
 			}
@@ -2434,9 +2451,37 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>Keeps what the last test of an output said: the output as the page names it, device:port, and the answer.</summary>
-		private void NoteTest(string output, string answer)
+		/// <summary>An exception by its type and code, which tell a locked file from a missing one, not by its message, which may have a path in it.</summary>
+		private static string Failure(Exception e) => $"{e.GetType().Name} (0x{e.HResult.ToString("X8", CultureInfo.InvariantCulture)})";
+
+		/// <param name="answer">What the page said. Only a failure's is kept: a toy's name, which a test that worked
+		/// says, is its owner's to give.</param>
+		private void NoteTest(string output, bool worked, string answer)
 		{
-			_testNote = new[] { Line("test", Short($"of {output} at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {answer}")) };
+			answer = worked ? "done" : "failed: " + WithoutToyNames(answer);
+			_testNote = new[] { Line("test", Short($"of {output} at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {Scrub(answer, _cabinetFile)}")) };
+		}
+
+		// where a test's answer names a toy (DofHardware.ToyName): "light LED strip Matrix1 on output 6", "names LED strip
+		// Matrix1, which a test can't light", "Cancelled: LED strip Matrix1 on output 6", "Cancelled after 1 s: ..."
+		private static readonly Regex ToyNamed = new Regex(@"(?<=\blight |\bnames |\bCancelled: |\bCancelled after [0-9.]+ s: )(?!the pulse )[^\r\n]+?(?= on output |, which a test can't light)",
+			RegexOptions.CultureInvariant);
+
+		/// <summary>A test's answer with "a toy" for the toy it names, by the name its owner gave it in the configuration.</summary>
+		internal static string WithoutToyNames(string answer) => ToyNamed.Replace(answer ?? "", "a toy");
+		private static readonly Regex DevicePath = new Regex(@"/dev/[^\s,;()""']*[^\s,;:()""'.]", RegexOptions.CultureInvariant);
+
+		/// <summary>
+		/// What the pages say, as a report says it: a cabinet file by its usual name only, since another one is its
+		/// owner's to give, and a device path by <see cref="DofDeviceInfo.PortLabel"/>, since it may have a serial number.
+		/// </summary>
+		internal static string Scrub(string text, string cabinetFile)
+		{
+			text ??= "";
+			if (!string.IsNullOrEmpty(cabinetFile) && !string.Equals(cabinetFile, "Cabinet.xml", StringComparison.OrdinalIgnoreCase)) {
+				text = text.Replace(cabinetFile, "the cabinet file");
+			}
+			return DevicePath.Replace(text, match => DofDeviceInfo.PortLabel(match.Value));
 		}
 
 		#endregion
@@ -2453,11 +2498,11 @@ namespace VisualPinball.Engine.DOF.Player
 					NoteConfiguration();
 					var result = LightToy(output, red, green, blue, leases, cancellation);
 					Logger.Info($"[DOF] Test of {output} in #{red:X2}{green:X2}{blue:X2}: {result.Message}");
-					NoteTest(output, result.Message);
+					NoteTest(output, result.Success, result.Message);
 					return result;
 				} catch (DofException e) {
 					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
-					NoteTest(output, "failed: " + e.Message);
+					NoteTest(output, false, e.Message);
 					return new PluginActionResult(false, e.Message);
 				}
 			}, cancellation);

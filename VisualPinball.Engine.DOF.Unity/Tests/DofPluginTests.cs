@@ -397,6 +397,10 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(result.Success, Is.False);
 			Assert.That(result.Message, Is.EqualTo("Requested to light LED strip Matrix1 on output 6 of device 1 for 0.02 s, but no controller confirmed writing it."));
 			native.SendsOpening = true;
+			var report = new DiagnosticsWriter();
+			host.Factory.Describe(report);
+			Assert.That(report.Entries.Single(e => e.Key == "test").Value, Does.StartWith("of 1:6 at ").And.EndWith(
+				"Z: failed: Requested to light a toy on output 6 of device 1 for 0.02 s, but no controller confirmed writing it."), "the toy is the owner's to name");
 
 			Assert.That(DofPortTest.ToyName(new DofToy("RGBLed", "Flasher")), Is.EqualTo("RGB LED Flasher"));
 			Assert.That(DofPortTest.ToyName(new DofToy("Shaker", "")), Is.EqualTo("shaker"));
@@ -1676,6 +1680,22 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.OriginKind("Jane Smith.zip"), Is.EqualTo(", from a file"));
 			Assert.That(DofPluginFactory.OriginKind(DofConfigToolClient.Origin), Is.EqualTo(", from the DOF Config Tool"));
 			Assert.That(DofPluginFactory.OriginKind(null), Is.Empty);
+			// what the pages say: a cabinet file by its usual name only, a device path without its serial number
+			Assert.That(DofPluginFactory.Scrub("Set up as Jane Smith.xml says. /dev/cu.usbserial-A50285BI is in use.", "Jane Smith.xml"),
+				Is.EqualTo("Set up as the cabinet file says. /dev/cu.usbserial<id withheld> is in use."));
+			Assert.That(DofPluginFactory.Scrub("Set up as Cabinet.xml says, on /dev/ttyACM0.", "Cabinet.xml"), Is.EqualTo("Set up as Cabinet.xml says, on /dev/ttyACM0."));
+			Assert.That(DofPluginFactory.Scrub("/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0-port0: in use", null), Is.EqualTo("<port name withheld>: in use"));
+			// a failed test's answer without the toy's name, which is its owner's to give
+			Assert.That(DofPluginFactory.WithoutToyNames("On device 1, output 6 names LED strip Matrix1, which a test can't light."),
+				Is.EqualTo("On device 1, output 6 names a toy, which a test can't light."));
+			Assert.That(DofPluginFactory.WithoutToyNames("Cancelled: RGB LED Jane's topper on output 6 of device 1 was to be lit for 0.5 s."),
+				Is.EqualTo("Cancelled: a toy on output 6 of device 1 was to be lit for 0.5 s."));
+			Assert.That(DofPluginFactory.WithoutToyNames("Cancelled after 0.2 s: lamp Start on output 6 of device 1 was to be lit for 0.5 s."),
+				Is.EqualTo("Cancelled after 0.2 s: a toy on output 6 of device 1 was to be lit for 0.5 s."));
+			Assert.That(DofPluginFactory.WithoutToyNames("Cancelled after 0.2 s: the pulse to output 6 of device 1 was requested for 0.5 s."),
+				Is.EqualTo("Cancelled after 0.2 s: the pulse to output 6 of device 1 was requested for 0.5 s."));
+			Assert.That(DofPluginFactory.WithoutToyNames("Requested a pulse of 0.5 s on output 6 of device 1, but no controller confirmed writing it."),
+				Is.EqualTo("Requested a pulse of 0.5 s on output 6 of device 1, but no controller confirmed writing it."));
 
 			// an action leaves what it changed for the next report
 			host.Import(383, "vpetest,S2", autoConfig: true);
