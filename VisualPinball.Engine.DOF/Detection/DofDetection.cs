@@ -104,7 +104,7 @@ namespace VisualPinball.Engine.DOF.Detection
 			var ftdiIndex = 0;
 			var seen = new HashSet<string>(StringComparer.Ordinal);
 			foreach (var info in devices.OrderBy(d => d.Kind == DofDeviceKind.Hid ? 0 : 1)) {
-				var detected = Classify(info, ref ftdiIndex);
+				var detected = Classify(info, ref ftdiIndex, notes: false);
 				string verdict;
 				if (detected != null) {
 					verdict = seen.Add($"{detected.Type}|{info.VendorId}|{info.ProductId}|{Identity(detected, info)}")
@@ -230,14 +230,16 @@ namespace VisualPinball.Engine.DOF.Detection
 			}
 		}
 
-		private static DofDetectedDevice Classify(DofDeviceInfo info, ref int ftdiIndex)
+		/// <param name="notes">Whether to add the notes about access to the board, which open its device on Linux: not for
+		/// <see cref="Explain"/>, whose trail says nothing of them.</param>
+		private static DofDetectedDevice Classify(DofDeviceInfo info, ref int ftdiIndex, bool notes = true)
 		{
 			var vid = info.VendorId;
 			var pid = info.ProductId;
 			if (info.Kind == DofDeviceKind.Serial) {
 				// libdof's PinOne auto-configurator looks for this ID among the serial ports; other serial controllers are
 				// configured by port name only.
-				return vid == PinOneLegacyVendor && pid == PinOneLegacyProduct ? Make("PinOne", -1, "11 and up", info) : null;
+				return vid == PinOneLegacyVendor && pid == PinOneLegacyProduct ? Make(notes, "PinOne", -1, "11 and up", info) : null;
 			}
 			var product = info.Product ?? string.Empty;
 			var pinscapeByName = product.IndexOf("pinscape", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -246,45 +248,45 @@ namespace VisualPinball.Engine.DOF.Detection
 				// libdof's Pinscape Pico scan, on any IDs: the feedback interface (usage page 6, usage 0) of a device whose
 				// product string is exactly "PinscapePico". Checked first: a Pico may use the KL25Z's IDs.
 				if (info.UsagePage == 0x06 && info.Usage == 0x00 && product == "PinscapePico") {
-					return Make("PinscapePico", -1, "120 and up", info);
+					return Make(notes, "PinscapePico", -1, "120 and up", info);
 				}
 				var ledWizId = vid == LedWizVendor && pid >= 0x00F0 && pid <= 0x00FF;
 				// libdof's Pinscape scan: a LedWiz or Pinscape ID, a release above 7, "pinscape" in the product string
 				// and the joystick interface. Its unit number is what the board reports when libdof asks, not
 				// necessarily the one of a LedWiz ID it emulates.
 				if ((ledWizId || (vid == PinscapeVendor && pid == PinscapeProduct)) && info.Release > 7 && pinscapeByName) {
-					return PinscapeInterface(info) ? Make("Pinscape", -1, "51-66", info) : null;
+					return PinscapeInterface(info) ? Make(notes, "Pinscape", -1, "51-66", info) : null;
 				}
 				// libdof's LedWiz scan, which takes Pinscape firmware the Pinscape scan does not as well.
 				if (ledWizId && pid < 0x00FF) {
-					return Make("LedWiz", pid - 0x00EF, "1-16", info);
+					return Make(notes, "LedWiz", pid - 0x00EF, "1-16", info);
 				}
 				if (vid == ZebsBoardsVendor && info.Manufacturer?.IndexOf("zebsboards", StringComparison.OrdinalIgnoreCase) >= 0 && pid >= 0x00F0 && pid < 0x00FF) {
-					return Make("LedWiz", pid - 0x00EF, "1-16", info);
+					return Make(notes, "LedWiz", pid - 0x00EF, "1-16", info);
 				}
 				if (vid == PinOneVendor && (pid & 0xFF00) == 0x9200 && (info.UsagePage < 0 || (info.UsagePage == 0xFF00 && info.Usage == 0x01))) {
-					return Make("PinOne", -1, "11 and up", info);
+					return Make(notes, "PinOne", -1, "11 and up", info);
 				}
 				// libdof drives a Dude's Cab through its outputs interface ("DudesCab Outputs", or "DudesCab" interface 3
 				// where the product string is the same for all); the MX interface belongs to the same board.
 				if (vid == DudesCabVendor && pid == DudesCabProduct && (product == "DudesCab Outputs" || (product == "DudesCab" && info.Interface == 3))) {
-					return Make("DudesCab", -1, "90 and up", info);
+					return Make(notes, "DudesCab", -1, "90 and up", info);
 				}
 			}
 			if (vid == UltimarcVendor) {
 				if (pid >= 0x1401 && pid <= 0x1404) {
-					return Make("PacLed64", pid - 0x1401 + 20, "20-23", info);
+					return Make(notes, "PacLed64", pid - 0x1401 + 20, "20-23", info);
 				}
 				if (pid == 0x1500) {
-					return Make("PacDrive", 19, "19", info);
+					return Make(notes, "PacDrive", 19, "19", info);
 				}
 				if (pid == 0x0410 || pid == 0x0411) {
-					return Make("PacUIO", pid - 0x0410 + 27, "27-28", info);
+					return Make(notes, "PacUIO", pid - 0x0410 + 27, "27-28", info);
 				}
 			}
 			if (info.Kind == DofDeviceKind.Usb && vid == FtdiVendor && pid == Ft245RProduct) {
 				// libdof numbers FT245R boards in the order libftdi lists them, from 40.
-				return Make("FT245RBitbangController", 40 + ftdiIndex++, "40 and up", info);
+				return Make(notes, "FT245RBitbangController", 40 + ftdiIndex++, "40 and up", info);
 			}
 			return null;
 		}
@@ -292,9 +294,9 @@ namespace VisualPinball.Engine.DOF.Detection
 		/// <summary>The interface libdof opens on a Pinscape: usage page 1, usage 4 (joystick) or 0.</summary>
 		private static bool PinscapeInterface(DofDeviceInfo info) => info.UsagePage == 1 && (info.Usage == 4 || info.Usage == 0);
 
-		private static DofDetectedDevice Make(string type, int device, string range, DofDeviceInfo info)
+		private static DofDetectedDevice Make(bool notes, string type, int device, string range, DofDeviceInfo info)
 		{
-			return new DofDetectedDevice(type, device, range, info, NotesFor(type, info));
+			return new DofDetectedDevice(type, device, range, info, notes ? NotesFor(type, info) : Array.Empty<string>());
 		}
 
 		private static IReadOnlyList<string> NotesFor(string type, DofDeviceInfo info)

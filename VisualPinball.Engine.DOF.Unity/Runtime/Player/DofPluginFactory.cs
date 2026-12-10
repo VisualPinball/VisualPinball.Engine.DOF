@@ -2369,7 +2369,9 @@ namespace VisualPinball.Engine.DOF.Player
 			} catch (Exception e) {
 				// whatever it is: a note for a report never fails the page, the action or the test it is taken with
 				lines.Clear();
-				lines.Add(Line("configuration", Short($"could not be read: {e.GetType().Name}: {e.Message}")));
+				// by its type and code, which tell a locked file from a missing one: the message may have a path with the
+				// user's name in it, where a redaction that knows only the home folder doesn't find it
+				lines.Add(Line("configuration", $"could not be read: {e.GetType().Name} (0x{e.HResult.ToString("X8", CultureInfo.InvariantCulture)})"));
 			}
 			_configurationNote = lines;
 		}
