@@ -763,6 +763,8 @@ namespace VisualPinball.Engine.DOF.Test
 			var device = DofCatalog.Load(_store.Active).Devices.Single();
 			Assert.That(device.RgbPorts, Is.EqualTo(new[] { 4 }));
 			Assert.That(device.Ports[3], Is.EqualTo("Undercab"));
+			// the cabinet's toys by type and name, which a report leaves out
+			Assert.That(DofCatalog.Load(_store.Active).CabinetToys, Is.EqualTo(new[] { new DofToy("LedStrip", "Undercab"), new DofToy("LedWizEquivalent", "LedWizEquivalent 30") }));
 
 			// the first output of a number is the one libdof drives, also where another reads as the same number
 			var twice = cabinet.Replace("</LedStrip>", "</LedStrip><LedStrip><Name>Other</Name><Width>2</Width><Height>8</Height></LedStrip>")

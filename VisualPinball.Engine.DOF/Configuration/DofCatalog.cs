@@ -164,6 +164,9 @@ namespace VisualPinball.Engine.DOF.Configuration
 		/// </summary>
 		public IReadOnlyDictionary<(int Device, int Port), DofCatalogStrip> CabinetStrips { get; private set; } = new Dictionary<(int, int), DofCatalogStrip>();
 
+		/// <summary>The toys the cabinet file names, by their type and their name as libdof reads them, in the file's order.</summary>
+		public IReadOnlyList<DofToy> CabinetToys { get; private set; } = Array.Empty<DofToy>();
+
 		/// <summary>
 		/// The highest output a cabinet file's LedWiz equivalent counts for: larger numbers are no controller's, and would
 		/// size a board beyond anything shown. The native output map has the same limit.
@@ -201,6 +204,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			string cabinetFile = null;
 			var cabinetOutputs = new Dictionary<int, int>();
 			var cabinetStrips = new Dictionary<(int, int), DofCatalogStrip>();
+			var cabinetToys = new List<DofToy>();
 			var cabinetDevices = new SortedSet<int>();
 			var mappings = new List<KeyValuePair<string, string>>();
 			var legacy = new List<DofIniFile>();
@@ -245,6 +249,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 						foreach (var pair in Strips(xml)) {
 							cabinetStrips[pair.Key] = pair.Value;
 						}
+						cabinetToys.AddRange(Toys(xml));
 						break;
 					case DofXmlKind.TableMappings:
 						foreach (var mapping in DofXml.Children(xml.Root, "Mapping")) {
@@ -288,6 +293,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 				CabinetFile = cabinetFile,
 				CabinetOutputs = cabinetOutputs,
 				CabinetStrips = cabinetStrips,
+				CabinetToys = cabinetToys,
 				EquivalentDevices = cabinetDevices.ToList(),
 				CabinetDevicesWithoutIni = cabinetDevices.Where(d => devices.All(i => i.Number != d)).ToList(),
 				LegacyInis = current.Count == 0 && legacy.Count > 0,
@@ -330,6 +336,20 @@ namespace VisualPinball.Engine.DOF.Configuration
 		}
 
 		/// <summary>The LED strips of a cabinet file, by the LedWiz equivalent outputs that name them.</summary>
+		/// <summary>The named toys of a cabinet file, as libdof reads their names: up to a comment.</summary>
+		internal static IEnumerable<DofToy> Toys(System.Xml.Linq.XDocument xml)
+		{
+			if (xml.Root == null || DofXml.LiteralName(xml.Root) != "Cabinet") {
+				yield break;
+			}
+			foreach (var toy in DofXml.FirstChild(xml.Root, "Toys")?.Elements() ?? Enumerable.Empty<System.Xml.Linq.XElement>()) {
+				var name = DofXml.Text(DofXml.FirstChild(toy, "Name"));
+				if (!string.IsNullOrEmpty(name)) {
+					yield return new DofToy(DofXml.LiteralName(toy), name);
+				}
+			}
+		}
+
 		internal static IReadOnlyDictionary<(int Device, int Port), DofCatalogStrip> Strips(System.Xml.Linq.XDocument xml)
 		{
 			var result = new Dictionary<(int, int), DofCatalogStrip>();
