@@ -1686,6 +1686,9 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.Scrub("Set up as Cabinet.xml says, on /dev/ttyACM0.", new DofPluginFactory.NoteNames("Cabinet.xml", null, null, new[] { "/dev/ttyACM0" })),
 				Is.EqualTo("Set up as Cabinet.xml says, on /dev/ttyACM0."));
 			Assert.That(DofPluginFactory.Scrub("/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0-port0: in use", null), Is.EqualTo("<port name withheld>: in use"));
+			// a detection that failed by its exception's type and code, not its message, which may have a path
+			Assert.That(DofPluginFactory.DetectionFailed(new DllNotFoundException("/Users/jane/Projects/vpe/Plugins/libVpeDof.dylib: libusb missing"), new DateTime(2026, 12, 10, 12, 41, 2, DateTimeKind.Utc)),
+				Is.EqualTo("failed at 12:41:02Z: DllNotFoundException (0x80131524)"));
 			// the names the configuration gives go whole, before any pattern: a toy's name with " on output " in it, a cabinet
 			// file's name that reads like a toy being lit, a port alias with brackets
 			var names = new DofPluginFactory.NoteNames("Jane Smith - light map on output 6.xml", new[] { new DofToy("Lamp", "Topper on output 6 (Jane Smith)") },

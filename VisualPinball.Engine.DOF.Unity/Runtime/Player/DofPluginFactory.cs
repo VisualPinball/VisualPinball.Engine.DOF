@@ -739,7 +739,7 @@ namespace VisualPinball.Engine.DOF.Player
 						devices = DofLibrary.EnumerateDevices();
 					} catch (Exception e) {
 						// a report says that the devices could not be asked for, not that nobody asked
-						_detectionNote = new[] { Line("detection", $"failed at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {e.GetType().Name}: {Short(e.Message)}") };
+						_detectionNote = new[] { Line("detection", DetectionFailed(e, DateTime.UtcNow)) };
 						_boardsNote = null;
 						throw;
 					}
@@ -2452,6 +2452,12 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		/// <summary>Keeps what the last test of an output said: the output as the page names it, device:port, and the answer.</summary>
+		/// <summary>
+		/// Why the devices could not be listed, by the exception's type and code: its message, a native loader's, may have
+		/// the plugin's path in it, with the owner's folders.
+		/// </summary>
+		internal static string DetectionFailed(Exception e, DateTime at) => $"failed at {at.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {Failure(e)}";
+
 		/// <summary>An exception by its type and code, which tell a locked file from a missing one, not by its message, which may have a path in it.</summary>
 		private static string Failure(Exception e) => $"{e.GetType().Name} (0x{e.HResult.ToString("X8", CultureInfo.InvariantCulture)})";
 
