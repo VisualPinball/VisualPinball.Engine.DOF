@@ -1646,6 +1646,46 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 		}
 
 		[Test]
+		public void SaysInReportsWhatTheSettingsFoundOut()
+		{
+			var host = Host();
+			string Section()
+			{
+				var writer = new DiagnosticsWriter();
+				host.Factory.Describe(writer);
+				return string.Join(" | ", writer.Entries.Select(e => e.Key + ": " + e.Value));
+			}
+			Assert.That(host.Factory.DiagnosticsSection, Is.EqualTo("DOF setup"));
+			// a report reads no file and asks no device: it says what the pages found out, or that they have not yet
+			Assert.That(Section(), Does.Contain("configuration: not read in this session").And.Contain("detection: not run in this session"));
+
+			// the Hardware page detects the boards and reads which configuration is in effect
+			host.Factory.DescribeAsync("devices", Request(), CancellationToken.None).Wait();
+			Assert.That(Section(), Does.Contain("configuration: none imported").And.Contain("detection: at ").And.Contain(", among ").And.Not.Contain("not run in this session"));
+
+			host.Import(383, "vpetest,S1");
+			var revision = host.Factory.Store.Active.Id;
+			host.Factory.DescribeAsync("configuration", Request(), CancellationToken.None).Wait();
+			var section = Section();
+			// where it is from by kind, the controllers by type: their names are the owner's to give
+			Assert.That(section, Does.Contain("configuration: revision " + revision + ", from a folder | "));
+			Assert.That(section, Does.Contain("configuration.cabinet: a cabinet file, which turns DOF's own setup of boards off"));
+			Assert.That(section, Does.Contain("configuration.devices: 1 (directoutputconfig.ini)"));
+			Assert.That(section, Does.Contain("configuration.controllers: ArtNet | "));
+			Assert.That(DofPluginFactory.OriginKind("the folder Jane's cabinet"), Is.EqualTo(", from a folder"));
+			Assert.That(DofPluginFactory.OriginKind("Jane Smith.zip"), Is.EqualTo(", from a file"));
+			Assert.That(DofPluginFactory.OriginKind(DofConfigToolClient.Origin), Is.EqualTo(", from the DOF Config Tool"));
+			Assert.That(DofPluginFactory.OriginKind(null), Is.Empty);
+
+			// an action leaves what it changed for the next report
+			host.Import(383, "vpetest,S2", autoConfig: true);
+			host.Factory.RunActionAsync("detect", Request(), CancellationToken.None).Wait();
+			section = Section();
+			Assert.That(section, Does.Contain("configuration: revision " + host.Factory.Store.Active.Id).And.Not.Contain(revision));
+			Assert.That(section, Does.Contain("configuration.cabinet: a cabinet file; DOF sets up the other boards it finds itself"));
+		}
+
+		[Test]
 		public void ClearsTheConfigurationOnceTheUserAgreed()
 		{
 			var host = Host();

@@ -58,6 +58,7 @@ namespace VisualPinball.Engine.DOF.Detection
 		private const int DudesCabProduct = 0x106F;
 		private const int FtdiVendor = 0x0403;
 		private const int Ft245RProduct = 0x6001;
+		private const int ZebsBoardsVendor = 0x20A0;
 
 		public static IReadOnlyList<DofDetectedDevice> Detect(IEnumerable<DofDeviceInfo> devices)
 		{
@@ -73,6 +74,137 @@ namespace VisualPinball.Engine.DOF.Detection
 				}
 			}
 			return result;
+		}
+
+		/// <summary>The most lines <see cref="Explain"/> writes; what is beyond them is counted.</summary>
+		public const int MaxTrailLines = 32;
+
+		/// <summary>How many devices of each kind detection had to go by, such as "2 serial ports, 31 HID interfaces, 12 USB devices".</summary>
+		public static string Count(IEnumerable<DofDeviceInfo> devices)
+		{
+			var all = devices.ToList();
+			string Of(DofDeviceKind kind, string one, string many)
+			{
+				var count = all.Count(d => d.Kind == kind);
+				return count + " " + (count == 1 ? one : many);
+			}
+			return $"{Of(DofDeviceKind.Serial, "serial port", "serial ports")}, {Of(DofDeviceKind.Hid, "HID interface", "HID interfaces")}, {Of(DofDeviceKind.Usb, "USB device", "USB devices")}";
+		}
+
+		/// <summary>
+		/// What <see cref="Detect"/> makes of the devices it has to go by, for the log and for error reports: every serial
+		/// port, and every HID interface and USB device with the IDs or the name of a board's maker, each with the board
+		/// it is taken for or with why it is taken for none. A board that is connected and missing from the list of
+		/// boards is here with what kept it out. Devices are said as <see cref="Label"/> says them.
+		/// </summary>
+		public static IReadOnlyList<string> Explain(IEnumerable<DofDeviceInfo> devices)
+		{
+			var lines = new List<string>();
+			var more = 0;
+			var ftdiIndex = 0;
+			var seen = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var info in devices.OrderBy(d => d.Kind == DofDeviceKind.Hid ? 0 : 1)) {
+				var detected = Classify(info, ref ftdiIndex);
+				string verdict;
+				if (detected != null) {
+					verdict = seen.Add($"{detected.Type}|{info.VendorId}|{info.ProductId}|{Identity(detected, info)}")
+						? $"{detected.Type}, {(detected.Device > 0 ? $"device {detected.Device}" : $"devices {detected.DeviceRange}")}"
+						: $"the {detected.Type} above again";
+				} else if (info.Kind == DofDeviceKind.Serial || OfABoardMaker(info)) {
+					verdict = "no board: " + WhyNot(info);
+				} else {
+					continue;
+				}
+				if (lines.Count < MaxTrailLines) {
+					lines.Add($"{Label(info)}: {verdict}");
+				} else {
+					more++;
+				}
+			}
+			if (more > 0) {
+				lines.Add($"and {more} more");
+			}
+			return lines;
+		}
+
+		/// <summary>
+		/// A device with what detection goes by, for a log or a report: nothing that tells it from another of its model
+		/// (no serial number, no device path), and no text its owner may have given it. A serial port is its
+		/// <see cref="DofDeviceInfo.PortLabel"/>, transport and USB IDs, without its description, which is a name the
+		/// system keeps for it. A HID device has its product and manufacturer strings only with a board maker's IDs.
+		/// </summary>
+		public static string Label(DofDeviceInfo info)
+		{
+			var ids = info.VendorId >= 0 && info.ProductId >= 0 ? $"{info.VendorId:X4}:{info.ProductId:X4}" : null;
+			switch (info.Kind) {
+				case DofDeviceKind.Serial:
+					return $"serial {DofDeviceInfo.PortLabel(info.Path)}, {(info.Transport.Length > 0 ? info.Transport : "unknown transport")}{(ids != null ? " " + ids : ", no USB IDs")}";
+				case DofDeviceKind.Usb:
+					return $"usb {ids ?? "without IDs"}, bus {info.Bus} port {info.PortPath}";
+				default:
+					// with a board maker's IDs, the names are its firmware's; a device that is only here for a word in
+					// its name may have that name from its owner, so only the word is said
+					var word = BoardNames.FirstOrDefault(n => NamedWith(info, n));
+					var names = HasMakerIds(info)
+						? $"{Quoted(info.Product)}{(info.Manufacturer.Trim().Length > 0 ? " by" + Quoted(info.Manufacturer) : "")}"
+						: word != null ? $" named with \"{word}\"" : string.Empty;
+					return $"hid {ids ?? "without IDs"}{names}, usage {Hex(info.UsagePage)}:{Hex(info.Usage)}, interface {info.Interface}, release {Hex(info.Release)}";
+			}
+		}
+
+		private static string Quoted(string text)
+		{
+			text = (text ?? string.Empty).Trim();
+			return text.Length == 0 ? string.Empty : $" \"{(text.Length > 60 ? text.Substring(0, 60) : text)}\"";
+		}
+
+		private static string Hex(int value) => value < 0 ? "none" : value.ToString("X4");
+
+		/// <summary>Whether a HID interface or USB device has the IDs or the name of a maker whose boards DOF drives.</summary>
+		private static bool OfABoardMaker(DofDeviceInfo info) => HasMakerIds(info) || BoardNames.Any(n => NamedWith(info, n));
+
+		private static bool NamedWith(DofDeviceInfo info, string word)
+			=> ((info.Product ?? string.Empty) + " " + (info.Manufacturer ?? string.Empty)).IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
+
+		private static bool HasMakerIds(DofDeviceInfo info)
+		{
+			switch (info.VendorId) {
+				case LedWizVendor:
+				case UltimarcVendor:
+				case PinOneVendor:
+				case ZebsBoardsVendor:
+					return true;
+				case PinscapeVendor:
+					return info.ProductId == PinscapeProduct;
+				case PinOneLegacyVendor:
+					return info.ProductId == PinOneLegacyProduct;
+				case DudesCabVendor:
+					return info.ProductId == DudesCabProduct;
+				case FtdiVendor:
+					return true;
+			}
+			return false;
+		}
+
+		private static readonly string[] BoardNames = { "pinscape", "pinone", "dudescab", "ledwiz", "led-wiz", "zebsboards" };
+
+		private static string WhyNot(DofDeviceInfo info)
+		{
+			if (info.Kind == DofDeviceKind.Serial) {
+				if (info.VendorId < 0 || info.ProductId < 0) {
+					return info.Transport == "usb"
+						? $"the system gives no USB IDs for this port, and a board on a serial port is found by them (a PinOne by {PinOneLegacyVendor:X4}:{PinOneLegacyProduct:X4})"
+						: "not a USB port";
+				}
+				return $"not the IDs of a board that is found by its serial port (a PinOne has {PinOneLegacyVendor:X4}:{PinOneLegacyProduct:X4})";
+			}
+			if (info.VendorId == PinOneLegacyVendor && info.ProductId == PinOneLegacyProduct) {
+				return "a PinOne with these IDs is driven through its serial port";
+			}
+			if (info.Kind == DofDeviceKind.Usb) {
+				return "not a model that is found by its USB IDs alone";
+			}
+			return "not the interface, model or firmware release DOF takes for a board";
 		}
 
 		/// <summary>
@@ -127,7 +259,7 @@ namespace VisualPinball.Engine.DOF.Detection
 				if (ledWizId && pid < 0x00FF) {
 					return Make("LedWiz", pid - 0x00EF, "1-16", info);
 				}
-				if (vid == 0x20A0 && info.Manufacturer?.IndexOf("zebsboards", StringComparison.OrdinalIgnoreCase) >= 0 && pid >= 0x00F0 && pid < 0x00FF) {
+				if (vid == ZebsBoardsVendor && info.Manufacturer?.IndexOf("zebsboards", StringComparison.OrdinalIgnoreCase) >= 0 && pid >= 0x00F0 && pid < 0x00FF) {
 					return Make("LedWiz", pid - 0x00EF, "1-16", info);
 				}
 				if (vid == PinOneVendor && (pid & 0xFF00) == 0x9200 && (info.UsagePage < 0 || (info.UsagePage == 0xFF00 && info.Usage == 0x01))) {

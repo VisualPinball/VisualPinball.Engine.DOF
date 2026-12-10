@@ -29,7 +29,7 @@ namespace VisualPinball.Engine.DOF.Player
 	/// The DOF plugin: imports DOF configurations, runs DOF for each game and publishes the cabinet triggers, and
 	/// describes the settings the Player renders.
 	/// </summary>
-	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner, IPluginOutputDescriber, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults
+	internal sealed class DofPluginFactory : IPlayerPluginFactory, IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner, IPluginOutputDescriber, IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester, IPluginOutputTriggerSyntax, IPluginSystemDefaults, IDiagnosticsSource
 	{
 		internal const string Id = "org.visualpinball.dof";
 		private const string PinMameId = "org.visualpinball.pinmame";
@@ -115,7 +115,20 @@ namespace VisualPinball.Engine.DOF.Player
 		}
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-		private static void Register() => PlayerPluginRegistry.Register(new DofPluginFactory(DefaultRoot()));
+		private static void Register()
+		{
+			var factory = new DofPluginFactory(DefaultRoot());
+			PlayerPluginRegistry.Register(factory);
+			// what the settings pages find out goes into error reports, with or without a game; one factory at a time
+			// where the editor keeps the last play session's
+			if (_reported != null) {
+				DiagnosticsContext.Unregister(_reported);
+			}
+			_reported = factory;
+			DiagnosticsContext.Register(factory);
+		}
+
+		private static DofPluginFactory _reported;
 
 		internal static string ConfigurationRoot(string pluginDirectory) => Path.Combine(pluginDirectory, "config");
 
@@ -398,12 +411,16 @@ namespace VisualPinball.Engine.DOF.Player
 		private PluginInfo Describe(string provider, PluginChoiceRequest request, CancellationToken cancellation)
 		{
 			cancellation.ThrowIfCancellationRequested();
+			PluginInfo info;
 			switch (provider) {
-				case "configuration": return DescribeConfiguration();
-				case "devices": return DescribeDevices();
+				case "configuration": info = DescribeConfiguration(); break;
+				case "devices": info = NoteBoards(DescribeDevices()); break;
 				case "serial-ports": return DescribeSerialPorts(request.Settings);
 				default: return new PluginInfo("");
 			}
+			// what the page shows is what a report sent from it says
+			NoteConfiguration();
+			return info;
 		}
 
 		/// <summary>
@@ -708,7 +725,17 @@ namespace VisualPinball.Engine.DOF.Player
 		{
 			lock (_detectionLock) {
 				if (again || _detection == null) {
-					_detection = (DofDetection.Detect(DofLibrary.EnumerateDevices()), DateTime.UtcNow);
+					IReadOnlyList<DofDeviceInfo> devices;
+					try {
+						devices = DofLibrary.EnumerateDevices();
+					} catch (Exception e) {
+						// a report says that the devices could not be asked for, not that nobody asked
+						_detectionNote = new[] { Line("detection", $"failed at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {e.GetType().Name}: {Short(e.Message)}") };
+						_boardsNote = null;
+						throw;
+					}
+					_detection = (DofDetection.Detect(devices), DateTime.UtcNow);
+					NoteDetection(devices, _detection.Value.Devices, _detection.Value.When);
 				}
 				return _detection.Value;
 			}
@@ -1421,12 +1448,15 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, "Unknown DOF outputs.");
 				}
 				try {
+					NoteConfiguration();
 					var result = PulsePort(output, leases, cancellation);
 					// what the test said, for a report; device:port, as the page names the output
 					Logger.Info($"[DOF] Test of {output}: {result.Message}");
+					NoteTest(output, result.Message);
 					return result;
 				} catch (DofException e) {
 					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
+					NoteTest(output, "failed: " + e.Message);
 					return new PluginActionResult(false, e.Message);
 				}
 			}, cancellation);
@@ -1901,6 +1931,8 @@ namespace VisualPinball.Engine.DOF.Player
 			var result = RunActionUnlogged(action, request, leases, cancellation);
 			// what the page said, for a report: an action that changes nothing writes nothing else
 			Logger.Info($"[DOF] {action}: {(result.Success ? "" : "refused: ")}{result.Message}");
+			// an import, a cleared configuration: what a report says about it is as of now
+			NoteConfiguration();
 			return result;
 		}
 
@@ -2251,9 +2283,161 @@ namespace VisualPinball.Engine.DOF.Player
 		private PluginActionResult Detect()
 		{
 			var (detected, _) = Detection(true);
-			Logger.Info("[DOF] Detected " + (detected.Count == 0 ? "no boards." : string.Join("; ", detected.Select(d => d.ToString()))));
+			Logger.Info("[DOF] Detected " + (detected.Count == 0 ? "no boards." : Boards(detected)));
 			return new PluginActionResult(true, detected.Count == 0 ? "No board DOF knows is connected." : detected.Count == 1 ? "Found 1 board." : $"Found {detected.Count} boards.");
 		}
+
+		#region Diagnostics
+
+		/// <summary>
+		/// The section of error reports with what DOF's settings found out: the configuration in effect, what the last
+		/// detection made of each device, and the boards as the Hardware page showed them. Unlike the game's "DOF"
+		/// section it is there without a game, which is where a board that isn't found is reported from.
+		/// </summary>
+		public string DiagnosticsSection => "DOF setup";
+
+		// What Describe writes. Kept by what the pages do, off the main thread: Describe reads no file and asks no device.
+		private volatile IReadOnlyList<KeyValuePair<string, string>> _configurationNote;
+		private volatile IReadOnlyList<KeyValuePair<string, string>> _detectionNote;
+		private volatile IReadOnlyList<KeyValuePair<string, string>> _boardsNote;
+		private volatile IReadOnlyList<KeyValuePair<string, string>> _testNote;
+
+		// The most characters of one line of the section, the most boards, and the most bytes of all of it as JSON: an
+		// error report shows 8 KiB of a section.
+		private const int MaxNoteChars = 600;
+		private const int MaxNoteBoards = 12;
+		private const int MaxSectionBytes = 7000;
+
+		private static string Short(string text)
+		{
+			text = (text ?? "").Replace('\r', ' ').Replace('\n', ' ');
+			return text.Length <= MaxNoteChars ? text : text.Substring(0, MaxNoteChars - 1) + "\u2026";
+		}
+
+		public void Describe(DiagnosticsWriter writer)
+		{
+			var detection = _detectionNote ?? new[] { Line("detection", "not run in this session: DOF's Hardware page runs it") };
+			// in the order of what a reader needs first, should there be more than fits: the detection's lines come last
+			var lines = new List<KeyValuePair<string, string>> { Line("plugin", Id) };
+			lines.AddRange(_configurationNote ?? new[] { Line("configuration", "not read in this session: DOF's settings were not opened, and a game that runs has it in its DOF section") });
+			lines.Add(detection[0]);
+			lines.AddRange(_testNote ?? Array.Empty<KeyValuePair<string, string>>());
+			lines.AddRange(_boardsNote ?? Array.Empty<KeyValuePair<string, string>>());
+			lines.AddRange(detection.Skip(1));
+			var bytes = 0;
+			for (var i = 0; i < lines.Count; i++) {
+				// as JSON: the text, its quotes and separators, and an escape for each quote and backslash
+				bytes += Encoding.UTF8.GetByteCount(lines[i].Key) + Encoding.UTF8.GetByteCount(lines[i].Value) + lines[i].Value.Count(c => c == '"' || c == '\\') + 8;
+				if (bytes > MaxSectionBytes) {
+					writer.Add("more", $"{lines.Count - i} lines left out: the section is cut at {MaxSectionBytes} bytes");
+					break;
+				}
+				writer.Add(lines[i].Key, lines[i].Value);
+			}
+		}
+
+		/// <summary>
+		/// Keeps what a report says about the configuration: the revision in effect, whether it has a cabinet file, and
+		/// the ini files with the device numbers the outputs and their tests go by. Called by what the pages do, off the
+		/// main thread, since it reads the configuration.
+		/// </summary>
+		private void NoteConfiguration()
+		{
+			var lines = new List<KeyValuePair<string, string>>();
+			try {
+				// leased while it is read: an import may activate another one meanwhile, and a prune would delete this one
+				using var lease = Store.AcquireForReading();
+				var revision = lease?.Revision;
+				if (revision == null) {
+					lines.Add(Line("configuration", "none imported"));
+				} else {
+					var catalog = CatalogOf(revision);
+					var origin = revision.ReadOrigin();
+					lines.Add(Line("configuration", $"revision {revision.Id}{OriginKind(origin)}"));
+					lines.Add(Line("configuration.cabinet", !catalog.HasCabinet ? "no cabinet file: DOF sets up the boards it finds itself"
+						: DofGameSetup.AutoConfigEnabled(revision) ? "a cabinet file; DOF sets up the other boards it finds itself"
+						: "a cabinet file, which turns DOF's own setup of boards off"));
+					lines.Add(Line("configuration.devices", catalog.Devices.Count == 0 ? "no ini files"
+						: Short(string.Join(", ", catalog.Devices.Select(d => $"{d.Number} ({d.FileName}{(d.Loaded ? "" : ", not loaded")})")))));
+					if (catalog.Controllers.Count > 0) {
+						// by type and number, and a port by its label: a controller's name is its owner's to give, and a port's
+						// path may have a serial number in it
+						lines.Add(Line("configuration.controllers", Short(string.Join(", ", catalog.Controllers.Select(c
+							=> $"{c.Type}{(c.Number > 0 ? " " + c.Number : "")}{(c.SerialPort != null ? " on " + DofDeviceInfo.PortLabel(c.SerialPort) : c.UsesSerialPort ? " on no port yet" : "")}")))));
+					}
+				}
+			} catch (Exception e) {
+				// whatever it is: a note for a report never fails the page, the action or the test it is taken with
+				lines.Clear();
+				lines.Add(Line("configuration", Short($"could not be read: {e.GetType().Name}: {e.Message}")));
+			}
+			_configurationNote = lines;
+		}
+
+		/// <summary>
+		/// Where a configuration was imported from, by kind: the name of a folder or a file is its owner's to give, and a
+		/// report doesn't need it.
+		/// </summary>
+		internal static string OriginKind(string origin)
+		{
+			if (string.IsNullOrWhiteSpace(origin)) {
+				return "";
+			}
+			switch (origin) {
+				case DofConfigToolClient.Origin:
+				case "the download":
+				case "new serial ports":
+				case "boards left to DOF":
+					return ", from " + origin;
+			}
+			return origin.StartsWith("the folder ", StringComparison.Ordinal) ? ", from a folder" : ", from a file";
+		}
+
+		/// <summary>
+		/// Keeps and logs what a detection made of each device it had to go by: a board that is connected and not in the
+		/// list is in the log and in the next report with what kept it out.
+		/// </summary>
+		private void NoteDetection(IReadOnlyList<DofDeviceInfo> devices, IReadOnlyList<DofDetectedDevice> detected, DateTime when)
+		{
+			var trail = DofDetection.Explain(devices);
+			var count = DofDetection.Count(devices);
+			var boards = detected.Count == 0 ? "no board" : Boards(detected);
+			var lines = new List<KeyValuePair<string, string>> {
+				Line("detection", Short($"at {when.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z, among {count}: {boards}")),
+			};
+			for (var i = 0; i < trail.Count; i++) {
+				lines.Add(Line("detection." + (i + 1).ToString("00", CultureInfo.InvariantCulture), trail[i]));
+			}
+			_detectionNote = lines;
+			// the boards of an earlier detection are not this one's
+			_boardsNote = null;
+			Logger.Info($"[DOF] Detection had {count} to go by{(trail.Count == 0 ? ", none of them a serial port or of a board's maker." : ":\n  " + string.Join("\n  ", trail))}");
+		}
+
+		/// <summary>The detected boards for the log and a report, each with its device as <see cref="DofDetection.Label"/> says it.</summary>
+		private static string Boards(IReadOnlyList<DofDetectedDevice> detected)
+			=> string.Join("; ", detected.Select(d => $"{d.Type} {(d.Device > 0 ? $"device {d.Device}" : $"devices {d.DeviceRange}")} ({DofDetection.Label(d.Info)})"));
+
+		/// <summary>Keeps the boards as the Hardware page shows them, with what a game makes of each; not what tells one board from another of its model.</summary>
+		private PluginInfo NoteBoards(PluginInfo info)
+		{
+			var cards = info.Cards ?? Array.Empty<PluginInfoCard>();
+			var lines = cards.Take(MaxNoteBoards).Select((card, i) => Line("board." + (i + 1).ToString("00", CultureInfo.InvariantCulture),
+				Short($"{card.Title}{(string.IsNullOrEmpty(card.Badge) ? "" : " (" + card.Badge + ")")}: {(string.IsNullOrEmpty(card.Status) ? "no status" : card.Status)}"))).ToList();
+			if (cards.Count > MaxNoteBoards) {
+				lines.Add(Line("board.more", $"and {cards.Count - MaxNoteBoards} more"));
+			}
+			_boardsNote = lines;
+			return info;
+		}
+
+		/// <summary>Keeps what the last test of an output said: the output as the page names it, device:port, and the answer.</summary>
+		private void NoteTest(string output, string answer)
+		{
+			_testNote = new[] { Line("test", Short($"of {output} at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {answer}")) };
+		}
+
+		#endregion
 
 		public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, PluginChoiceRequest request,
 			CancellationToken cancellation)
@@ -2264,11 +2448,14 @@ namespace VisualPinball.Engine.DOF.Player
 					return new PluginActionResult(false, "Unknown DOF outputs.");
 				}
 				try {
+					NoteConfiguration();
 					var result = LightToy(output, red, green, blue, leases, cancellation);
 					Logger.Info($"[DOF] Test of {output} in #{red:X2}{green:X2}{blue:X2}: {result.Message}");
+					NoteTest(output, result.Message);
 					return result;
 				} catch (DofException e) {
 					Logger.Warn(e, $"[DOF] Test of {output} failed: {e.Message}");
+					NoteTest(output, "failed: " + e.Message);
 					return new PluginActionResult(false, e.Message);
 				}
 			}, cancellation);
