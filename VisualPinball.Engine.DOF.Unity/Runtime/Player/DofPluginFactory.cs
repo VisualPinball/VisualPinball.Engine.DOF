@@ -2310,8 +2310,8 @@ namespace VisualPinball.Engine.DOF.Player
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _detectionNote;
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _boardsNote;
 		private volatile IReadOnlyList<KeyValuePair<string, string>> _testNote;
-		// the name of the configuration's cabinet file, as the last note of the configuration found it
-		private volatile string _cabinetFile;
+		// the names the owner gave in the configuration, as the last note of the configuration found them
+		private volatile NoteNames _names = NoteNames.None;
 
 		// The most characters of one line of the section, the most boards, and the most bytes of all of it as JSON: an
 		// error report shows 8 KiB of a section.
@@ -2365,7 +2365,7 @@ namespace VisualPinball.Engine.DOF.Player
 					lines.Add(Line("configuration", "none imported"));
 				} else {
 					var catalog = CatalogOf(revision);
-					_cabinetFile = catalog.HasCabinet ? catalog.CabinetFile : null;
+					_names = NoteNames.Of(catalog);
 					var origin = revision.ReadOrigin();
 					lines.Add(Line("configuration", $"revision {revision.Id}{OriginKind(origin)}"));
 					lines.Add(Line("configuration.cabinet", !catalog.HasCabinet ? "no cabinet file: DOF sets up the boards it finds itself"
@@ -2442,7 +2442,8 @@ namespace VisualPinball.Engine.DOF.Player
 		{
 			var cards = info.Cards ?? Array.Empty<PluginInfoCard>();
 			var lines = cards.Take(MaxNoteBoards).Select((card, i) => Line("board." + (i + 1).ToString("00", CultureInfo.InvariantCulture),
-				Short(Scrub($"{card.Title}{(string.IsNullOrEmpty(card.Badge) ? "" : " (" + card.Badge + ")")}: {(string.IsNullOrEmpty(card.Status) ? "no status" : card.Status)}", _cabinetFile)))).ToList();
+				// the title and the status each, which may name what the owner named; the badge is the device number this page gives
+				Short($"{Scrub(card.Title, _names)}{(string.IsNullOrEmpty(card.Badge) ? "" : " (" + card.Badge + ")")}: {(string.IsNullOrEmpty(card.Status) ? "no status" : Scrub(card.Status, _names))}"))).ToList();
 			if (cards.Count > MaxNoteBoards) {
 				lines.Add(Line("board.more", $"and {cards.Count - MaxNoteBoards} more"));
 			}
@@ -2458,30 +2459,151 @@ namespace VisualPinball.Engine.DOF.Player
 		/// says, is its owner's to give.</param>
 		private void NoteTest(string output, bool worked, string answer)
 		{
-			answer = worked ? "done" : "failed: " + WithoutToyNames(answer);
-			_testNote = new[] { Line("test", Short($"of {output} at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {Scrub(answer, _cabinetFile)}")) };
+			_testNote = new[] { Line("test", Short($"of {output} at {DateTime.UtcNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}Z: {TestAnswer(worked, answer, _names)}")) };
 		}
 
-		// where a test's answer names a toy (DofHardware.ToyName): "light LED strip Matrix1 on output 6", "names LED strip
+		/// <summary>A test's answer as a report says it: "done", or the failure without the names its owner gave.</summary>
+		internal static string TestAnswer(bool worked, string answer, NoteNames names)
+		{
+			return worked ? "done" : "failed: " + Scrub(answer, names, toys: true);
+		}
+
+		// where a test's answer names a toy (DofPortTest.ToyName): "light LED strip Matrix1 on output 6", "names LED strip
 		// Matrix1, which a test can't light", "Cancelled: LED strip Matrix1 on output 6", "Cancelled after 1 s: ..."
-		private static readonly Regex ToyNamed = new Regex(@"(?<=\blight |\bnames |\bCancelled: |\bCancelled after [0-9.]+ s: )(?!the pulse )[^\r\n]+?(?= on output |, which a test can't light)",
+		private static readonly Regex ToyNamed = new Regex(@"(?<=\blight |\bnames |\bCancelled: |\bCancelled after [0-9.]+ s: )(?!the pulse )[^\r\n\u0001]+?(?= on output |, which a test can't light)",
 			RegexOptions.CultureInvariant);
 
 		/// <summary>A test's answer with "a toy" for the toy it names, by the name its owner gave it in the configuration.</summary>
 		internal static string WithoutToyNames(string answer) => ToyNamed.Replace(answer ?? "", "a toy");
-		private static readonly Regex DevicePath = new Regex(@"/dev/[^\s,;()""']*[^\s,;:()""'.]", RegexOptions.CultureInvariant);
+		private static readonly Regex DevicePath = new Regex(@"/dev/[^\s,;()""'\u0001]*[^\s,;:()""'.\u0001]", RegexOptions.CultureInvariant);
 
 		/// <summary>
-		/// What the pages say, as a report says it: a cabinet file by its usual name only, since another one is its
-		/// owner's to give, and a device path by <see cref="DofDeviceInfo.PortLabel"/>, since it may have a serial number.
+		/// What the pages say, as a report says it: without the names the configuration gives (<see cref="NoteNames"/>),
+		/// and then with any other device path by <see cref="DofDeviceInfo.PortLabel"/>, since it may have a serial number.
+		/// The names known go first, whole, and the patterns, which only find what they don't know, don't see into them.
 		/// </summary>
-		internal static string Scrub(string text, string cabinetFile)
+		/// <param name="toys">Whether to say "a toy" also for a toy a test's answer names that the configuration doesn't.</param>
+		internal static string Scrub(string text, NoteNames names, bool toys = false)
 		{
-			text ??= "";
-			if (!string.IsNullOrEmpty(cabinetFile) && !string.Equals(cabinetFile, "Cabinet.xml", StringComparison.OrdinalIgnoreCase)) {
-				text = text.Replace(cabinetFile, "the cabinet file");
+			names ??= NoteNames.None;
+			text = names.Mask(text);
+			if (toys) {
+				text = WithoutToyNames(text);
 			}
-			return DevicePath.Replace(text, match => DofDeviceInfo.PortLabel(match.Value));
+			text = DevicePath.Replace(text, match => DofDeviceInfo.PortLabel(match.Value));
+			return names.Unmask(text);
+		}
+
+		/// <summary>
+		/// The names a configuration's owner gave, and what a report says for them: the cabinet file, unless it is
+		/// Cabinet.xml, as "the cabinet file"; a toy, as the messages name it (<see cref="DofPortTest.ToyName"/>), as "a
+		/// toy"; a controller the owner named, as "a controller", unless its name is only a kind of board, which a board's
+		/// title says too; and a serial port as <see cref="DofDeviceInfo.PortLabel"/> takes it, whole. Each is replaced as
+		/// written, the longest first, so one that has another in it goes whole.
+		/// </summary>
+		internal sealed class NoteNames
+		{
+			// what stands for a name while the patterns run: a private use character between two marks
+			private const char Mark = '\u0001';
+			private const char FirstToken = '\uE000';
+			private const int MaxNames = 0x1900;
+
+			// the kinds of board detection names (DofDetection), and that a controller's name may only repeat
+			private static readonly string[] BoardKinds = { "DudesCab", "FT245RBitbangController", "LedWiz", "PacDrive", "PacLed64", "PacUIO", "PinOne", "Pinscape", "PinscapePico" };
+
+			private readonly List<KeyValuePair<string, string>> _replacements;
+
+			/// <param name="controllerTypes">The types of the configuration's controllers, which a name that only repeats one says nothing of its owner.</param>
+			internal NoteNames(string cabinetFile, IEnumerable<DofToy> toys, IEnumerable<string> controllers, IEnumerable<string> ports, IEnumerable<string> controllerTypes = null)
+			{
+				var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
+				void Add(string name, string replacement)
+				{
+					if (!string.IsNullOrEmpty(name) && name != replacement && name.IndexOf(Mark) < 0 && !replacements.ContainsKey(name)) {
+						replacements[name] = replacement;
+					}
+				}
+				// by their letters and digits, as written and as a board's title says them ("LedWiz", "LED-Wiz"), and the words
+				// the answers and the pages use for what they number
+				var kinds = new HashSet<string>(BoardKinds.Concat(controllerTypes ?? Enumerable.Empty<string>()).Where(k => !string.IsNullOrEmpty(k))
+					.SelectMany(k => new[] { Letters(k), Letters(BoardName(k)) }).Concat(Numbered), StringComparer.Ordinal);
+				if (!string.Equals(cabinetFile, "Cabinet.xml", StringComparison.OrdinalIgnoreCase)) {
+					Add(cabinetFile, "the cabinet file");
+				}
+				foreach (var toy in toys ?? Enumerable.Empty<DofToy>()) {
+					Add(DofPortTest.ToyName(toy), "a toy");
+					// as libdof gives it back to a test, which writes '|' as '/' and a line break as a space
+					Add(DofPortTest.ToyName(new DofToy(Native(toy.Type), Native(toy.Name))), "a toy");
+				}
+				foreach (var controller in controllers ?? Enumerable.Empty<string>()) {
+					// a name that says only what a report says anyway is left: a kind of board, "PinOne", "LED-Wiz 2" or
+					// "PacLED64", as the boards' titles say it, "Device 11", or a board's number; a longer number may be a serial
+					if (controller != null && !kinds.Contains(Letters(controller)) && !kinds.Contains(Letters(BoardNumber.Replace(controller, "")))) {
+						Add(controller, "a controller");
+						// as libdof gives it back to a test, as for a toy
+						Add(Native(controller), "a controller");
+					}
+				}
+				foreach (var port in ports ?? Enumerable.Empty<string>()) {
+					Add(port, DofDeviceInfo.PortLabel(port));
+				}
+				_replacements = replacements.OrderByDescending(r => r.Key.Length).ThenBy(r => r.Key, StringComparer.Ordinal).Take(MaxNames).ToList();
+			}
+
+			internal static NoteNames Of(DofCatalog catalog) => new NoteNames(catalog.HasCabinet ? catalog.CabinetFile : null, catalog.CabinetToys,
+				catalog.Controllers.Where(c => c.Named).Select(c => c.Name), catalog.Controllers.Select(c => c.SerialPort), catalog.Controllers.Select(c => c.Type));
+
+			// a board's number after its kind, " 2" or " #12": a longer one may be a serial number
+			private static readonly Regex BoardNumber = new Regex(@"[\s#-]*[0-9]{1,3}\s*$", RegexOptions.CultureInvariant);
+
+			// the words for what the answers and the pages number; "" for a name that is only a number
+			private static readonly string[] Numbered = { "", "device", "devices", "output", "port", "controller", "board", "unit", "toy", "number", "no" };
+
+			private static string Native(string text) => (text ?? "").Replace('|', '/').Replace('\n', ' ').Replace('\r', ' ');
+
+			private static string Token(int index) => new string(new[] { Mark, (char)(FirstToken + index), Mark });
+
+			/// <summary>The text with a token for each name known, which no pattern reads into.</summary>
+			internal string Mask(string text)
+			{
+				text = (text ?? "").Replace(Mark, ' ');
+				for (var i = 0; i < _replacements.Count; i++) {
+					text = ReplaceWord(text, _replacements[i].Key, Token(i));
+				}
+				return text;
+			}
+
+			/// <summary>Replaces a name where it is one, not where it is part of a longer word or number.</summary>
+			private static string ReplaceWord(string text, string name, string replacement)
+			{
+				var result = new StringBuilder();
+				var from = 0;
+				for (var at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal)) {
+					var end = at + name.Length;
+					if (at < from || at > 0 && char.IsLetterOrDigit(text[at - 1]) && char.IsLetterOrDigit(name[0])
+						|| end < text.Length && char.IsLetterOrDigit(text[end]) && char.IsLetterOrDigit(name[name.Length - 1])) {
+						continue;
+					}
+					result.Append(text, from, at - from).Append(replacement);
+					from = end;
+				}
+				return from == 0 ? text : result.Append(text, from, text.Length - from).ToString();
+			}
+
+			/// <summary>The masked text with what a report says for each name.</summary>
+			internal string Unmask(string text)
+			{
+				for (var i = 0; i < _replacements.Count; i++) {
+					text = text.Replace(Token(i), _replacements[i].Value);
+				}
+				return text;
+			}
+
+			/// <summary>The text with what a report says for each name known, and nothing else changed.</summary>
+			internal string Replace(string text) => Unmask(Mask(text));
+
+			// last: static fields are set in the order they are written, and it is made with those above
+			internal static readonly NoteNames None = new NoteNames(null, null, null, null);
 		}
 
 		#endregion

@@ -1681,11 +1681,44 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.OriginKind(DofConfigToolClient.Origin), Is.EqualTo(", from the DOF Config Tool"));
 			Assert.That(DofPluginFactory.OriginKind(null), Is.Empty);
 			// what the pages say: a cabinet file by its usual name only, a device path without its serial number
-			Assert.That(DofPluginFactory.Scrub("Set up as Jane Smith.xml says. /dev/cu.usbserial-A50285BI is in use.", "Jane Smith.xml"),
+			Assert.That(DofPluginFactory.Scrub("Set up as Jane Smith.xml says. /dev/cu.usbserial-A50285BI is in use.", new DofPluginFactory.NoteNames("Jane Smith.xml", null, null, null)),
 				Is.EqualTo("Set up as the cabinet file says. /dev/cu.usbserial<id withheld> is in use."));
-			Assert.That(DofPluginFactory.Scrub("Set up as Cabinet.xml says, on /dev/ttyACM0.", "Cabinet.xml"), Is.EqualTo("Set up as Cabinet.xml says, on /dev/ttyACM0."));
+			Assert.That(DofPluginFactory.Scrub("Set up as Cabinet.xml says, on /dev/ttyACM0.", new DofPluginFactory.NoteNames("Cabinet.xml", null, null, new[] { "/dev/ttyACM0" })),
+				Is.EqualTo("Set up as Cabinet.xml says, on /dev/ttyACM0."));
 			Assert.That(DofPluginFactory.Scrub("/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0-port0: in use", null), Is.EqualTo("<port name withheld>: in use"));
-			// a failed test's answer without the toy's name, which is its owner's to give
+			// the names the configuration gives go whole, before any pattern: a toy's name with " on output " in it, a cabinet
+			// file's name that reads like a toy being lit, a port alias with brackets
+			var names = new DofPluginFactory.NoteNames("Jane Smith - light map on output 6.xml", new[] { new DofToy("Lamp", "Topper on output 6 (Jane Smith)") },
+				new[] { "Jane's PinOne" }, new[] { "/dev/serial/PinOne(Jane-Smith)" });
+			Assert.That(DofPluginFactory.TestAnswer(false, "Requested to light lamp Topper on output 6 (Jane Smith) on output 6 of device 1 for 0.02 s, but no controller confirmed writing it.", names),
+				Is.EqualTo("failed: Requested to light a toy on output 6 of device 1 for 0.02 s, but no controller confirmed writing it."));
+			Assert.That(DofPluginFactory.TestAnswer(false, "On device 1, output 6 is set up in Jane Smith - light map on output 6.xml only.", names),
+				Is.EqualTo("failed: On device 1, output 6 is set up in the cabinet file only."));
+			Assert.That(DofPluginFactory.TestAnswer(false, "/dev/serial/PinOne(Jane-Smith) is in use by Jane's PinOne.", names),
+				Is.EqualTo("failed: <port name withheld> is in use by a controller."));
+			Assert.That(DofPluginFactory.Scrub("Set up as Jane Smith - light map on output 6.xml says, on /dev/serial/PinOne(Jane-Smith).", names),
+				Is.EqualTo("Set up as the cabinet file says, on <port name withheld>."));
+			Assert.That(DofPluginFactory.TestAnswer(true, "Requested to light lamp Topper on output 6 (Jane Smith) on output 6 of device 1 for 0.02 s: 1 controller acknowledged the gate opening.", names),
+				Is.EqualTo("done"));
+			// as libdof gives a toy's name back, with '/' for '|'; a controller named only by its kind of board stays, as the
+			// boards' titles say it; a port already said by its label is not read again
+			var native = new DofPluginFactory.NoteNames("Cabinet.xml", new[] { new DofToy("Lamp", "Topper on output 6 | Jane Smith") },
+				new[] { "PinOne", "LedWiz 2", "LED-Wiz", "PacLED64", "Jane's Teensy", "Jane Smith | backbox", "ArtNet #123456789", "11", "Bob", "123456789", "Device 7" }, new[] { "/dev/cu.usbserial-A50285BI" }, new[] { "TeensyStripController" });
+			Assert.That(DofPluginFactory.TestAnswer(false, "Requested to light lamp Topper on output 6 / Jane Smith on output 6 of device 1 for 0.02 s, but no controller confirmed writing it.", native),
+				Is.EqualTo("failed: Requested to light a toy on output 6 of device 1 for 0.02 s, but no controller confirmed writing it."));
+			Assert.That(DofPluginFactory.Scrub("PinOne (connected): set up as LedWiz 2 and Jane's Teensy on /dev/cu.usbserial-A50285BI says.", native),
+				Is.EqualTo("PinOne (connected): set up as LedWiz 2 and a controller on /dev/cu.usbserial<id withheld> says."));
+			Assert.That(DofPluginFactory.Scrub("LED-Wiz (1): ready. PacLED64: ready.", native), Is.EqualTo("LED-Wiz (1): ready. PacLED64: ready."));
+			Assert.That(DofPluginFactory.TestAnswer(false, "Jane Smith / backbox did not confirm within 2 s that its outputs are off.", native),
+				Is.EqualTo("failed: a controller did not confirm within 2 s that its outputs are off."));
+			// a number after a kind of board that is longer than a board's is not one; a name that is a number, or part of a
+			// word, is left where the answer says it
+			Assert.That(DofPluginFactory.TestAnswer(false, "ArtNet #123456789 failed. DOF has no device 11. Bobby and Bob.", native),
+				Is.EqualTo("failed: a controller failed. DOF has no device 11. Bobby and a controller."));
+			// a number that may be a serial is a name; a device's number with its word says nothing of the owner
+			Assert.That(DofPluginFactory.TestAnswer(false, "ArtNet 123456789 failed. Device 7 has no output 6 DOF can set.", native),
+				Is.EqualTo("failed: ArtNet a controller failed. Device 7 has no output 6 DOF can set."));
+			// a failed test's answer without the toy's name, which is its owner's to give, where the configuration doesn't name it
 			Assert.That(DofPluginFactory.WithoutToyNames("On device 1, output 6 names LED strip Matrix1, which a test can't light."),
 				Is.EqualTo("On device 1, output 6 names a toy, which a test can't light."));
 			Assert.That(DofPluginFactory.WithoutToyNames("Cancelled: RGB LED Jane's topper on output 6 of device 1 was to be lit for 0.5 s."),
