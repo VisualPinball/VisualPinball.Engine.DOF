@@ -39,31 +39,48 @@ endif()
 # libdof sources: copied into the build folder and patched there, so the submodule stays as upstream has it.
 
 set(LIBDOF "${CMAKE_BINARY_DIR}/libdof")
-file(GLOB VPE_DOF_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+set(_libdof_staging "${CMAKE_BINARY_DIR}/libdof-staging")
+file(GLOB VPE_DOF_PATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
 list(SORT VPE_DOF_PATCHES)
-file(GLOB_RECURSE _libdof_inputs "${TP}/libdof/src/*" "${TP}/libdof/include/*")
+file(GLOB_RECURSE _libdof_inputs CONFIGURE_DEPENDS
+	"${TP}/libdof/src/*" "${TP}/libdof/include/*" "${TP}/libdof/third-party/include/*")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${VPE_DOF_PATCHES} ${_libdof_inputs})
 
-file(REMOVE_RECURSE "${LIBDOF}")
-file(COPY "${TP}/libdof/src" "${TP}/libdof/include" DESTINATION "${LIBDOF}")
-file(COPY "${TP}/libdof/third-party/include/" DESTINATION "${LIBDOF}/third-party/include")
+# Apply patches to a fresh copy, then preserve the timestamps of any final files that did not change.
+file(REMOVE_RECURSE "${_libdof_staging}")
+file(COPY "${TP}/libdof/src" "${TP}/libdof/include" DESTINATION "${_libdof_staging}")
+file(COPY "${TP}/libdof/third-party/include/" DESTINATION "${_libdof_staging}/third-party/include")
 find_package(Git REQUIRED)
 # A repository of its own, so git apply does not resolve the paths against an enclosing checkout and skip them.
-execute_process(COMMAND "${GIT_EXECUTABLE}" init -q WORKING_DIRECTORY "${LIBDOF}" RESULT_VARIABLE _result)
+execute_process(COMMAND "${GIT_EXECUTABLE}" init -q WORKING_DIRECTORY "${_libdof_staging}" RESULT_VARIABLE _result)
 if(NOT _result EQUAL 0)
-	message(FATAL_ERROR "git init in ${LIBDOF} failed")
+	message(FATAL_ERROR "git init in ${_libdof_staging} failed")
 endif()
 foreach(patch IN LISTS VPE_DOF_PATCHES)
 	execute_process(COMMAND "${GIT_EXECUTABLE}" apply --whitespace=nowarn --verbose "${patch}"
-		WORKING_DIRECTORY "${LIBDOF}" RESULT_VARIABLE _result ERROR_VARIABLE _error)
+		WORKING_DIRECTORY "${_libdof_staging}" RESULT_VARIABLE _result ERROR_VARIABLE _error)
 	if(NOT _result EQUAL 0)
 		message(FATAL_ERROR "Applying ${patch} to libdof failed: ${_error}")
 	endif()
 	message(STATUS "Applied ${patch}")
 endforeach()
-if(VPE_DOF_PATCHES AND NOT EXISTS "${LIBDOF}/src/cab/out/OutputGate.h")
-	message(FATAL_ERROR "The libdof patches did not apply to ${LIBDOF}")
+if(VPE_DOF_PATCHES AND NOT EXISTS "${_libdof_staging}/src/cab/out/OutputGate.h")
+	message(FATAL_ERROR "The libdof patches did not apply to ${_libdof_staging}")
 endif()
+
+file(GLOB_RECURSE _staged_files RELATIVE "${_libdof_staging}"
+	"${_libdof_staging}/src/*" "${_libdof_staging}/include/*" "${_libdof_staging}/third-party/include/*")
+file(GLOB_RECURSE _old_files RELATIVE "${LIBDOF}" "${LIBDOF}/src/*" "${LIBDOF}/include/*" "${LIBDOF}/third-party/include/*")
+list(REMOVE_ITEM _old_files ${_staged_files})
+foreach(_file IN LISTS _old_files)
+	file(REMOVE "${LIBDOF}/${_file}")
+endforeach()
+foreach(_file IN LISTS _staged_files)
+	get_filename_component(_dir "${LIBDOF}/${_file}" DIRECTORY)
+	file(MAKE_DIRECTORY "${_dir}")
+	file(COPY_FILE "${_libdof_staging}/${_file}" "${LIBDOF}/${_file}" ONLY_IF_DIFFERENT)
+endforeach()
+file(REMOVE_RECURSE "${_libdof_staging}")
 
 file(GLOB_RECURSE LIBDOF_SOURCES "${LIBDOF}/src/*.cpp")
 list(FILTER LIBDOF_SOURCES EXCLUDE REGEX "/src/tools/")
@@ -72,9 +89,8 @@ list(FILTER LIBDOF_SOURCES EXCLUDE REGEX "/src/cab/out/pinone/NamedPipeServer\.c
 list(APPEND LIBDOF_SOURCES "${LIBDOF}/third-party/include/tinyxml2/tinyxml2.cpp")
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Headers under the names libdof includes them by (<hidapi/hidapi.h>, <hidapi/hidapi_darwin.h>, <libusb-1.0/libusb.h>,
-# <libftdi1/ftdi.h>, <libserialport.h>). libserialport's MSVC header marks its API dllimport/dllexport; the copy drops
-# that, since everything is linked statically.
+# Hardware headers under the names libdof uses: <hidapi/hidapi.h>, <hidapi/hidapi_darwin.h>,
+# <libusb-1.0/libusb.h> and <libftdi1/ftdi.h>. libserialport's header is prepared with its sources below.
 
 file(MAKE_DIRECTORY "${GEN}/include/hidapi" "${GEN}/include/libusb-1.0" "${GEN}/include/libftdi1")
 configure_file("${TP}/hidapi/hidapi/hidapi.h" "${GEN}/include/hidapi/hidapi.h" COPYONLY)
@@ -83,15 +99,6 @@ if(APPLE)
 endif()
 configure_file("${TP}/libusb/libusb/libusb.h" "${GEN}/include/libusb-1.0/libusb.h" COPYONLY)
 configure_file("${TP}/libftdi/src/ftdi.h" "${GEN}/include/libftdi1/ftdi.h" COPYONLY)
-
-set(SERIALPORT "${CMAKE_BINARY_DIR}/libserialport")
-file(REMOVE_RECURSE "${SERIALPORT}")
-file(COPY "${TP}/libserialport/" DESTINATION "${SERIALPORT}" PATTERN ".git" EXCLUDE)
-file(READ "${SERIALPORT}/libserialport.h" _sp_header)
-string(REPLACE "__declspec(dllexport)" "" _sp_header "${_sp_header}")
-string(REPLACE "__declspec(dllimport)" "" _sp_header "${_sp_header}")
-file(WRITE "${SERIALPORT}/libserialport.h" "${_sp_header}")
-configure_file("${SERIALPORT}/libserialport.h" "${GEN}/include/libserialport.h" COPYONLY)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # libusb
@@ -157,14 +164,30 @@ target_compile_definitions(vpe_hidapi PUBLIC HID_API_NO_EXPORT_DEFINE)
 # ---------------------------------------------------------------------------------------------------------------------
 # libserialport
 
-set(SERIALPORT_SOURCES "${SERIALPORT}/serialport.c" "${SERIALPORT}/timing.c")
+set(SERIALPORT "${CMAKE_BINARY_DIR}/libserialport")
+set(_serialport_sources serialport.c timing.c)
 if(WIN32)
-	list(APPEND SERIALPORT_SOURCES "${SERIALPORT}/windows.c")
+	list(APPEND _serialport_sources windows.c)
 elseif(APPLE)
-	list(APPEND SERIALPORT_SOURCES "${SERIALPORT}/macosx.c")
+	list(APPEND _serialport_sources macosx.c)
 else()
-	list(APPEND SERIALPORT_SOURCES "${SERIALPORT}/linux.c" "${SERIALPORT}/linux_termios.c")
+	list(APPEND _serialport_sources linux.c linux_termios.c)
+	configure_file("${TP}/libserialport/linux_termios.h" "${SERIALPORT}/linux_termios.h" COPYONLY)
 endif()
+set(SERIALPORT_SOURCES)
+foreach(_source IN LISTS _serialport_sources)
+	configure_file("${TP}/libserialport/${_source}" "${SERIALPORT}/${_source}" COPYONLY)
+	list(APPEND SERIALPORT_SOURCES "${SERIALPORT}/${_source}")
+endforeach()
+configure_file("${TP}/libserialport/libserialport_internal.h" "${SERIALPORT}/libserialport_internal.h" COPYONLY)
+# libserialport links statically here, so strip the MSVC shared library attributes from its public header.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TP}/libserialport/libserialport.h")
+file(READ "${TP}/libserialport/libserialport.h" _sp_header)
+string(REPLACE "__declspec(dllexport)" "" _sp_header "${_sp_header}")
+string(REPLACE "__declspec(dllimport)" "" _sp_header "${_sp_header}")
+file(CONFIGURE OUTPUT "${SERIALPORT}/libserialport.h" CONTENT "@_sp_header@" @ONLY)
+file(COPY_FILE "${SERIALPORT}/libserialport.h" "${GEN}/include/libserialport.h" ONLY_IF_DIFFERENT)
+
 add_library(vpe_serialport STATIC ${SERIALPORT_SOURCES})
 target_include_directories(vpe_serialport PUBLIC "${SERIALPORT}")
 if(WIN32)
@@ -265,6 +288,7 @@ if(VPE_DOF_OUTPUT_DIR)
 	# The library's Unity import settings (unity/<rid>/<library>.meta, with fixed GUIDs, and the folder's) are copied
 	# with it, before it: the binaries are not in git, and Unity deletes a .meta in a package whose asset is missing,
 	# so the package keeps no .meta of its own for them.
+	# Deploy even when the linker has nothing to do, in case the package is missing files or has another build's library.
 	if(WIN32)
 		set(_unity_rid "win-x64")
 	elseif(APPLE)
@@ -274,11 +298,13 @@ if(VPE_DOF_OUTPUT_DIR)
 	endif()
 	set(_unity_meta "${CMAKE_CURRENT_SOURCE_DIR}/unity")
 	get_filename_component(_output "${VPE_DOF_OUTPUT_DIR}" ABSOLUTE)
-	add_custom_command(TARGET VpeDof POST_BUILD
+	add_custom_target(vpe_dof_deploy ALL
 		COMMAND "${CMAKE_COMMAND}" -E make_directory "${_output}"
-		COMMAND "${CMAKE_COMMAND}" -E copy "${_unity_meta}/${_unity_rid}.meta" "${_output}.meta"
-		COMMAND "${CMAKE_COMMAND}" -E copy "${_unity_meta}/${_unity_rid}/$<TARGET_FILE_NAME:VpeDof>.meta" "${_output}/"
-		COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:VpeDof>" "${_output}/")
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_unity_meta}/${_unity_rid}.meta" "${_output}.meta"
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_unity_meta}/${_unity_rid}/$<TARGET_FILE_NAME:VpeDof>.meta" "${_output}/"
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:VpeDof>" "${_output}/"
+		DEPENDS VpeDof
+		VERBATIM)
 endif()
 
 if(VPE_DOF_BUILD_TESTS)
