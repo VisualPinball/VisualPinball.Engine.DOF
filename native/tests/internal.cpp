@@ -2038,6 +2038,41 @@ void ScheduleAppliesToTheOutputsItLists()
 	schedules.Clear();
 }
 
+// A toy rendered after a closing was applied (logical gate closed) but before the closing is published must not leak
+// its new value into a frame sent under the previous open generation.
+void ClosingDoesNotLeakToyRenderedBeforePublish()
+{
+	OutputGate& gate = OutputGate::BeginSession();
+	ScriptedController controller;
+	controller.SetName("scripted");
+	controller.Init(nullptr);
+	IOutput* first = controller.GetOutputs()->FindByNumber(1);
+	IOutput* second = controller.GetOutputs()->FindByNumber(2);
+	CHECK(first && second, "scripted controller has two outputs");
+
+	// Mark the controller running on port 2 so its updater runs transfers on open frames.
+	second->SetOutput(50);
+	CHECK(WaitFor([&]() { return controller.HasWritten("1=50"); }), "initial open transfer runs");
+
+	// Pause right between applying and publishing the close, as ApplyOutputGate does while updating toys.
+	int64_t closing = gate.Request(false);
+	gate.Apply(false);
+	first->SetOutput(255);
+	// Wake the updater while the published generation is still open.
+	controller.Update();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(!controller.HasWritten("0=255"), "toy rendered after Apply(false) and before Publish must not leak into an open frame");
+
+	gate.Publish(closing);
+	controller.Update();
+	CHECK(WaitFor([&]() {
+		OutputGate::Counts counts;
+		return gate.GetState(closing, counts) == OutputGate::Status::Applied && counts.confirmed == 1;
+	}), "closing settles once published");
+	CHECK(!controller.HasWritten("0=255"), "no leaked 255 during or after closing");
+	controller.Finish();
+}
+
 }
 
 // Ends the run with a failure if it is not over in time: a test that deadlocks, such as a thread that never returns to its
@@ -2103,6 +2138,7 @@ int main()
 	CabinetCheckBuildsNoOutputs();
 	CabinetCheckRunsBesideSessions();
 	EndedSessionsAreFreed();
+	ClosingDoesNotLeakToyRenderedBeforePublish();
 	if (failures)
 	{
 		std::fprintf(stderr, "%d check(s) failed\n", failures);

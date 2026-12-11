@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Linq;
+using System.Runtime.InteropServices;
 using NUnit.Framework;
 using VisualPinball.Engine.DOF.Detection;
 
@@ -68,11 +69,26 @@ namespace VisualPinball.Engine.DOF.Test
 		[Test]
 		public void FindsPinscapePicoAsLibdofDoes()
 		{
-			// Its feedback interface (usage page 6, usage 0) and the exact product string, whatever the IDs.
-			var detected = DofDetection.Detect(new[] { Hid(0x1209, 0xEAEA, "PinscapePico", usagePage: 6, usage: 0, release: PinscapeRelease) });
+			// Its feedback interface (usage page 6, usage 0, or 0xFF06 / 1 with macCompatibleUsage) and the exact product string, whatever the IDs.
+			var standard = Hid(0x1209, 0xEAEA, "PinscapePico", usagePage: 6, usage: 0, release: PinscapeRelease);
+			var detected = DofDetection.Detect(new[] { standard });
 			Assert.That(detected.Select(d => (d.Type, d.Device, d.DeviceRange)), Is.EqualTo(new[] { ("PinscapePico", -1, "120 and up") }));
 			Assert.That(DofDetection.Detect(new[] { Hid(0x2E8A, 0x1234, "PinscapePico", usagePage: 6, usage: 0) }).Select(d => d.Type), Is.EqualTo(new[] { "PinscapePico" }));
+
+			var macCompat = Hid(0x2E8A, 0x1234, "PinscapePico", usagePage: 0xFF06, usage: 1);
+			Assert.That(DofDetection.Detect(new[] { macCompat }).Select(d => (d.Type, d.Device, d.DeviceRange)), Is.EqualTo(new[] { ("PinscapePico", -1, "120 and up") }));
+			Assert.That(DofDetection.Explain(new[] { macCompat }), Is.EqualTo(new[] {
+				"hid 2E8A:1234 named with \"pinscape\", usage FF06:0001, interface 0, release 0001: PinscapePico, devices 120 and up",
+			}));
+			Assert.That(DofDetection.Detect(new[] { Hid(0x2E8A, 0x1234, "PinscapePico", usagePage: 0xFF06, usage: 0) }), Is.Empty, "macCompatibleUsage uses usage 1");
 			Assert.That(DofDetection.Detect(new[] { Hid(0x2E8A, 0x1234, "Pinscape Pico", usagePage: 6, usage: 0) }), Is.Empty, "libdof compares the whole name");
+			Assert.That(DofDetection.Detect(new[] { Hid(0x2E8A, 0x1234, "Pinscape Pico", usagePage: 0xFF06, usage: 1) }), Is.Empty, "libdof compares the whole name");
+
+			// On macOS, only the standard feedback interface needs elevation or macCompatibleUsage.
+			var standardNotes = DofDetection.NotesFor("PinscapePico", standard, OSPlatform.OSX);
+			Assert.That(standardNotes, Has.Count.EqualTo(1));
+			Assert.That(standardNotes[0], Does.Contain("macCompatibleUsage"));
+			Assert.That(DofDetection.NotesFor("PinscapePico", macCompat, OSPlatform.OSX), Is.Empty);
 		}
 
 		[Test]

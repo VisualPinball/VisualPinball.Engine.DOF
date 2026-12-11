@@ -4,7 +4,7 @@ This repository brings the [DirectOutput Framework](https://github.com/DirectOut
 
 ## Structure
 
-- `third-party/` holds libdof and the hardware libraries it uses (hidapi, libusb, libserialport, libftdi) as submodules, at the revisions libdof pins.
+- `third-party/` holds libdof and the hardware libraries it uses (hidapi, libusb, libserialport, libftdi) as pinned submodules.
 - `native/` is the CMake project that builds `VpeDof`, one shared library per platform with libdof, the hardware libraries (linked statically) and a small C ABI (`native/include/vpe_dof.h`). The patches in `native/patches` are applied to a copy of libdof in the build folder, so the submodule stays as upstream has it.
 - `VisualPinball.Engine.DOF` is the .NET library (netstandard2.1, no Unity) with the bindings to `VpeDof`.
 - `VisualPinball.Engine.DOF.Test` runs the bindings against the real native library, with an Art-Net controller on localhost standing in for hardware.
@@ -58,7 +58,7 @@ The [build workflow](.github/workflows/build.yml) builds and tests every platfor
 DOF runs in the VPE player as a plugin. The [VPE documentation](https://docs.visualpinball.org) (Plugins, DOF) explains how to import a configuration from the [DOF Config Tool](https://configtool.vpuniverse.com) or an existing DOF installation, the device permissions on Linux and macOS, and the settings. In short:
 
 - Download your configuration zip from the Config Tool with your browser and import it on the DOF settings page. The player never contacts the Config Tool itself. An existing configuration folder (DOF on Windows, or VPX's `directoutputconfig`) can be imported as well.
-- On Linux, the user running the player needs access to the controllers' `hidraw` and USB devices (a udev rule) and to the serial ports (the `dialout` group). On macOS, only elevated processes can open Pinscape Pico's feedback interface, and HID boards are opened by one program at a time. On Windows, FT245R boards need the WinUSB driver.
+- On Linux, the user running the player needs access to the controllers' `hidraw` and USB devices (a udev rule) and to the serial ports (the `dialout` group). On macOS, libdof opens HID devices non-exclusively, and Pinscape Pico needs either `feedbackController.macCompatibleUsage` enabled in firmware (usage `0xFF06:0x01`) or an elevated process for its standard feedback interface (`0x0006:0x0000`). On Windows, FT245R boards need the WinUSB driver.
 - Close other DOF hosts (DOFLinx, a frontend with DOF enabled, VPX) before starting a game: a controller can only be driven by one program at a time.
 
 Table authors add a `DofTriggerComponent` (*DOF Triggers*) to send DOF's numbered (`E`) and named (`$name`) events from the table's switches, coils and lamps, as VPX tables do from their scripts, and set the DOF game name of a table without a ROM, so the Config Tool's rows for it apply. The player tries the ROM first and the declared name after it.

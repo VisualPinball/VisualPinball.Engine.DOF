@@ -27,7 +27,7 @@ namespace VisualPinball.Engine.DOF.Test
 			+ "<OutputControllers><PinControl><Name>PinControl 1</Name><Number>1</Number><ComPort>COM3</ComPort></PinControl>"
 			+ "<TeensyStripController><Name>Teensy 1</Name><ComPortName>COM5</ComPortName></TeensyStripController>"
 			+ "<ArtNet><Name>ArtNet 1</Name><Universe>1</Universe><BroadcastAddress>127.0.0.1</BroadcastAddress></ArtNet></OutputControllers>"
-			+ "<Toys><LedWizEquivalent><Name>LedWizEquivalent 1</Name><LedWizNumber>1</LedWizNumber><Outputs /></LedWizEquivalent><RGBAToy><Name>Rgb</Name></RGBAToy></Toys></Cabinet>\r\n";
+			+ "<Toys><LedWizEquivalent><Name>LedWizEquivalent 1</Name><LedWizNumber>1</LedWizNumber><Outputs /></LedWizEquivalent><AnalogAlphaToy><Name>Lamp</Name></AnalogAlphaToy><RGBAToy><Name>Rgb</Name></RGBAToy><Shaker><Name>Shaker</Name></Shaker></Toys></Cabinet>\r\n";
 
 		// As DOF's installer writes it on Windows: absolute paths with backslashes, a log file, and a table folder.
 		private const string WindowsGlobalConfig = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<GlobalConfig>"
@@ -875,7 +875,9 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(File.ReadAllText(Path.Combine(revision.BasePath, "source", DofGlobalConfig.FileName)), Does.Contain("C:\\DirectOutput"), "the original is kept for merges");
 
 			Assert.That(Has(report, DofReportSeverity.Warning, "COM3, a Windows port name"), Is.True, report.ToString());
-			Assert.That(Has(report, DofReportSeverity.Warning, "RGBAToy"), Is.True, "toys libdof skips are named");
+			Assert.That(Has(report, DofReportSeverity.Warning, "Shaker"), Is.True, "toys libdof skips are named");
+			Assert.That(Has(report, DofReportSeverity.Warning, "RGBAToy"), Is.False, "libdof loads RGBAToy from cabinet.xml");
+			Assert.That(Has(report, DofReportSeverity.Warning, "AnalogAlphaToy"), Is.False, "libdof loads AnalogAlphaToy from cabinet.xml");
 			Assert.That(report.Entries.Any(e => e.Topic == DofReportTopic.Relocation && e.Message.Contains("cabinet.xml of this configuration")), Is.True);
 			// Each controller's own element: ComPort for PinControl (and PinOne), ComPortName for the strip controllers.
 			Assert.That(DofCatalog.Load(revision).SerialPorts, Is.EqualTo(new[] { "COM3", "COM5" }));
