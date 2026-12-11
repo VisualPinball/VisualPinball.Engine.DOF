@@ -245,9 +245,10 @@ namespace VisualPinball.Engine.DOF.Detection
 			var pinscapeByName = product.IndexOf("pinscape", StringComparison.OrdinalIgnoreCase) >= 0;
 
 			if (info.Kind == DofDeviceKind.Hid) {
-				// libdof's Pinscape Pico scan, on any IDs: the feedback interface (usage page 6, usage 0) of a device whose
-				// product string is exactly "PinscapePico". Checked first: a Pico may use the KL25Z's IDs.
-				if (info.UsagePage == 0x06 && info.Usage == 0x00 && product == "PinscapePico") {
+				// libdof's Pinscape Pico scan, on any IDs: the feedback interface (usage page 6, usage 0, or usage page 0xFF06,
+				// usage 1 with feedbackController.macCompatibleUsage) of a device whose product string is exactly
+				// "PinscapePico". Checked first: a Pico may use the KL25Z's IDs.
+				if (product == "PinscapePico" && ((info.UsagePage == 0x06 && info.Usage == 0x00) || (info.UsagePage == 0xFF06 && info.Usage == 0x01))) {
 					return Make(notes, "PinscapePico", -1, "120 and up", info);
 				}
 				var ledWizId = vid == LedWizVendor && pid >= 0x00F0 && pid <= 0x00FF;
@@ -301,19 +302,27 @@ namespace VisualPinball.Engine.DOF.Detection
 
 		private static IReadOnlyList<string> NotesFor(string type, DofDeviceInfo info)
 		{
+			var platform = RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? OSPlatform.Linux
+				: RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? OSPlatform.OSX
+				: OSPlatform.Windows;
+			return NotesFor(type, info, platform);
+		}
+
+		internal static IReadOnlyList<string> NotesFor(string type, DofDeviceInfo info, OSPlatform platform)
+		{
 			var notes = new List<string>();
-			if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
+			if (platform == OSPlatform.Linux) {
 				if (info.Kind == DofDeviceKind.Hid && !string.IsNullOrEmpty(info.Path) && info.Path.StartsWith("/dev/", StringComparison.Ordinal) && !CanOpenHid(info.Path)) {
 					notes.Add($"No access to {info.Path}: add a udev rule that gives your user read and write access to this device.");
 				}
 				if (info.Kind == DofDeviceKind.Usb) {
 					notes.Add("libusb needs write access to the USB device: add a udev rule for it if DOF cannot open it.");
 				}
-			} else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-				if (type == "PinscapePico") {
-					notes.Add("macOS lets only elevated processes open Pinscape Pico's feedback interface.");
+			} else if (platform == OSPlatform.OSX) {
+				if (type == "PinscapePico" && info.UsagePage == 0x06 && info.Usage == 0x00) {
+					notes.Add("macOS hides Pinscape Pico's standard feedback interface from non-elevated processes: enable feedbackController.macCompatibleUsage in the board's firmware or run elevated.");
 				}
-			} else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+			} else if (platform == OSPlatform.Windows) {
 				if (type == "FT245RBitbangController") {
 					notes.Add("DOF opens FT245R boards through libusb: install the WinUSB driver for the board (for example with Zadig) instead of FTDI's driver.");
 				}

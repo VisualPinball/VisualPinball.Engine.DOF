@@ -65,7 +65,7 @@ namespace VisualPinball.Engine.DOF.Configuration
 			"WS2811StripController", "DirectStripController",
 		};
 		private static readonly HashSet<string> SupportedToys = new HashSet<string>(StringComparer.Ordinal) {
-			"LedWizEquivalent", "LedStrip",
+			"LedWizEquivalent", "LedStrip", "AnalogAlphaToy", "RGBAToy",
 		};
 
 		private readonly DofConfigStore _store;

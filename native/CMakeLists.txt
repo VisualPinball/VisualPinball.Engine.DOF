@@ -72,12 +72,15 @@ list(FILTER LIBDOF_SOURCES EXCLUDE REGEX "/src/cab/out/pinone/NamedPipeServer\.c
 list(APPEND LIBDOF_SOURCES "${LIBDOF}/third-party/include/tinyxml2/tinyxml2.cpp")
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Headers under the names libdof includes them by (<hidapi/hidapi.h>, <libusb-1.0/libusb.h>, <libftdi1/ftdi.h>,
-# <libserialport.h>). libserialport's MSVC header marks its API dllimport/dllexport; the copy drops that, since
-# everything is linked statically.
+# Headers under the names libdof includes them by (<hidapi/hidapi.h>, <hidapi/hidapi_darwin.h>, <libusb-1.0/libusb.h>,
+# <libftdi1/ftdi.h>, <libserialport.h>). libserialport's MSVC header marks its API dllimport/dllexport; the copy drops
+# that, since everything is linked statically.
 
 file(MAKE_DIRECTORY "${GEN}/include/hidapi" "${GEN}/include/libusb-1.0" "${GEN}/include/libftdi1")
 configure_file("${TP}/hidapi/hidapi/hidapi.h" "${GEN}/include/hidapi/hidapi.h" COPYONLY)
+if(APPLE)
+	configure_file("${TP}/hidapi/mac/hidapi_darwin.h" "${GEN}/include/hidapi/hidapi_darwin.h" COPYONLY)
+endif()
 configure_file("${TP}/libusb/libusb/libusb.h" "${GEN}/include/libusb-1.0/libusb.h" COPYONLY)
 configure_file("${TP}/libftdi/src/ftdi.h" "${GEN}/include/libftdi1/ftdi.h" COPYONLY)
 

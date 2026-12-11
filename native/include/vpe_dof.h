@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 /// Version of this ABI. Bumped on every incompatible change; the managed binding refuses a library with another one.
-#define VPE_DOF_ABI_VERSION 10
+#define VPE_DOF_ABI_VERSION 11
 
 enum vpe_dof_status
 {
@@ -147,9 +147,10 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_gate_state(vpe_dof* dof, int64_t genera
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_gate_pending(vpe_dof* dof, int64_t generation, vpe_dof_string_fn callback, void* user);
 
 /// Sets one port of an ini device (the N of directoutputconfigN.ini; 1 for directoutputconfig.ini) to a value, as the
-/// port test does. Runs on DOF's main thread and goes through the output gate. VPE_DOF_INVALID_ARGUMENT if the device
-/// or port (from 1) does not exist, or the port names a toy (an LED strip or matrix) instead of a controller output: see
-/// vpe_dof_test_toy.
+/// port test does. Runs on DOF's main thread and goes through the output gate. Values in 0..255 (clamped above 255)
+/// hold the output at that level above cabinet or table toys that share it, including 0; a negative value releases the
+/// override back to toys. VPE_DOF_INVALID_ARGUMENT if the device or port (from 1) does not exist, or the port names a
+/// toy (an LED strip or matrix) instead of a controller output: see vpe_dof_test_toy.
 VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t device, int32_t port, int32_t value);
 
 /// Lights the toy a port of an ini device names instead of a controller output, such as an LED strip, as the port test

@@ -438,7 +438,8 @@ namespace VisualPinball.Engine.DOF
 
 		/// <summary>
 		/// Sets one physical port of an ini device (the N of directoutputconfigN.ini, 1 for directoutputconfig.ini) to a
-		/// value, through the output gate.
+		/// value (0 to 255), through the output gate, holding it above cabinet or table toys that share it; a negative
+		/// value releases the override back to toys.
 		/// </summary>
 		/// <returns>
 		/// <see cref="DofStatus.InvalidArgument"/> if the device or port (from 1) does not exist or the port names a toy

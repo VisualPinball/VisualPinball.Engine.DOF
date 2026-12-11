@@ -36,7 +36,7 @@ index 9bf30ae..8d447f3 100644
  
  void Log::Instrumentation(const std::string& key, const std::string& message)
 diff --git a/src/Pinball.cpp b/src/Pinball.cpp
-index 8589ce9..d94cc7e 100644
+index 8589ce9..5aaf924 100644
 --- a/src/Pinball.cpp
 +++ b/src/Pinball.cpp
 @@ -12,6 +12,9 @@
@@ -101,7 +101,33 @@ index 8589ce9..d94cc7e 100644
     Log::Write("Finishing framework");
     std::string errors;
     bool failed = false;
-@@ -473,19 +474,23 @@ void Pinball::MainThreadDoIt()
+@@ -405,7 +406,25 @@ void Pinball::Finish()
+    if (m_tableStarted && m_table)
+       step("table", [this]() { m_table->Finish(); });
+    if (m_cabinet)
++   {
+       step("cabinet", [this]() { m_cabinet->Finish(); });
++      // VPE: clear any port-test overrides once controllers have finished, so outputs on controllers that outlive a
++      // session start the next one clean.
++      if (OutputControllerList* controllers = m_cabinet->GetOutputControllers())
++      {
++         for (IOutputController* controller : *controllers)
++         {
++            OutputList* outputs = controller ? controller->GetOutputs() : nullptr;
++            if (!outputs)
++               continue;
++            for (IOutput* output : *outputs)
++            {
++               if (output)
++                  output->ResetTestOverride();
++            }
++         }
++      }
++   }
+    m_alarmsStarted = m_tableStarted = false;
+    if (m_cabinet)
+       m_cabinet->SetOwner(nullptr);
+@@ -473,19 +492,23 @@ void Pinball::MainThreadDoIt()
           bool updateRequired = false;
           auto start = std::chrono::steady_clock::now();
  
@@ -137,7 +163,7 @@ index 8589ce9..d94cc7e 100644
           }
  
           if (m_keepMainThreadAlive)
-@@ -520,12 +525,12 @@ void Pinball::MainThreadDoIt()
+@@ -520,12 +543,12 @@ void Pinball::MainThreadDoIt()
  
              std::unique_lock<std::mutex> lock(m_mainThreadMutex);
  
@@ -152,7 +178,7 @@ index 8589ce9..d94cc7e 100644
  
                 now = std::chrono::steady_clock::now();
                 nextAlarm = m_alarms->GetNextAlarmTime();
-@@ -538,6 +543,89 @@ void Pinball::MainThreadDoIt()
+@@ -538,6 +561,89 @@ void Pinball::MainThreadDoIt()
     {
        Log::Exception(StringExtensions::Build("An unexpected exception occured in the DirectOutput MainThread: {0}", e.what()));
     }
@@ -242,7 +268,7 @@ index 8589ce9..d94cc7e 100644
  }
  
  void Pinball::ReceiveData(char type, int number, int value)
-@@ -558,4 +646,94 @@ void Pinball::ReceiveData(const TableElementData& tableElementData)
+@@ -558,4 +664,94 @@ void Pinball::ReceiveData(const TableElementData& tableElementData)
     MainThreadSignal();
  }
  
@@ -322,7 +348,7 @@ index 8589ce9..d94cc7e 100644
 +               continue;
 +            for (IOutput* output : *outputs)
 +            {
-+               if (output && output->IsGated() && output->GetRequestedOutput() != 0)
++               if (output && output->IsGated() && (output->GetRequestedOutput() != 0 || output->HasTestOverride()))
 +                  RunGateStep("outputs", [output]() { output->RaiseValueChanged(); });
 +            }
 +         }
@@ -425,7 +451,7 @@ index 4bf85b5..3d3c6ef 100644
     bool m_alarmsStarted = false;
     CabinetOwner* m_cabinetOwner;
 diff --git a/src/cab/Cabinet.cpp b/src/cab/Cabinet.cpp
-index c8986a5..5eeed79 100644
+index 842d727..35d82a7 100644
 --- a/src/cab/Cabinet.cpp
 +++ b/src/cab/Cabinet.cpp
 @@ -4,6 +4,7 @@
@@ -436,7 +462,7 @@ index c8986a5..5eeed79 100644
  #include "../general/CurveList.h"
  #include "../general/color/ColorList.h"
  #include "CabinetOutputList.h"
-@@ -151,6 +152,9 @@ std::string Cabinet::GetConfigXml()
+@@ -153,6 +154,9 @@ std::string Cabinet::GetConfigXml()
  
  void Cabinet::SaveConfigXmlFile(const std::string& filename)
  {
@@ -447,7 +473,7 @@ index c8986a5..5eeed79 100644
     if (xml.empty())
     {
 diff --git a/src/cab/out/IOutput.cpp b/src/cab/out/IOutput.cpp
-index 3dfbcf7..2715d56 100644
+index 3dfbcf7..f5b1e49 100644
 --- a/src/cab/out/IOutput.cpp
 +++ b/src/cab/out/IOutput.cpp
 @@ -1,4 +1,5 @@
@@ -456,56 +482,114 @@ index 3dfbcf7..2715d56 100644
  
  namespace DOF
  {
-@@ -17,6 +18,8 @@ IOutput::IOutput()
+@@ -17,6 +18,41 @@ IOutput::IOutput()
  
  IOutput::~IOutput() { }
  
-+uint8_t IOutput::GetOutput() const { return (!m_gated || OutputGate::Instance().IsOpen()) ? m_value : 0; }
++uint8_t IOutput::GetOutput() const { return (!m_gated || OutputGate::Instance().IsOpen()) ? GetRequestedOutput() : 0; }
++
++void IOutput::SetTestOverride(uint8_t value)
++{
++   bool changed = !m_hasTestOverride || m_testOverride != value;
++   m_hasTestOverride = true;
++   m_testOverride = value;
++   if (changed)
++      OnValueChanged();
++}
++
++void IOutput::ClearTestOverride()
++{
++   if (!m_hasTestOverride)
++      return;
++   m_hasTestOverride = false;
++   m_testOverride = 0;
++   OnValueChanged();
++}
++
++void IOutput::NotifyBaseValueChanged()
++{
++   m_notifyingBase = true;
++   try
++   {
++      OnValueChanged();
++   }
++   catch (...)
++   {
++      m_notifyingBase = false;
++      throw;
++   }
++   m_notifyingBase = false;
++}
 +
  void IOutput::OnValueChanged() { ValueChanged.Invoke(this, OutputEventArgs(this)); }
  
  }
 diff --git a/src/cab/out/IOutput.h b/src/cab/out/IOutput.h
-index 1a00ca7..2b6e9b1 100644
+index 1a00ca7..22c56bf 100644
 --- a/src/cab/out/IOutput.h
 +++ b/src/cab/out/IOutput.h
-@@ -36,8 +36,12 @@ public:
+@@ -36,8 +36,23 @@ public:
     IOutput();
     virtual ~IOutput();
  
 -   virtual uint8_t GetOutput() const { return m_value; }
 +   virtual uint8_t GetOutput() const;
     virtual void SetOutput(uint8_t value) { m_value = value; }
-+   uint8_t GetRequestedOutput() const { return m_value; }
++   uint8_t GetRawOutput() const { return m_value; }
++   uint8_t GetRequestedOutput() const { return m_hasTestOverride ? m_testOverride : m_value; }
++   bool HasTestOverride() const { return m_hasTestOverride; }
++   uint8_t GetTestOverride() const { return m_testOverride; }
++   bool IsNotifyingBase() const { return m_notifyingBase; }
++   void SetTestOverride(uint8_t value);
++   void ClearTestOverride();
++   void ResetTestOverride()
++   {
++      m_hasTestOverride = false;
++      m_testOverride = 0;
++   }
 +   void RaiseValueChanged() { OnValueChanged(); }
 +   void SetGated(bool gated) { m_gated = gated; }
 +   bool IsGated() const { return m_gated; }
     int GetNumber() const { return m_number; }
     void SetNumber(int number) { m_number = number; }
  
-@@ -49,6 +53,7 @@ protected:
+@@ -45,10 +60,15 @@ public:
+ 
+ protected:
+    virtual void OnValueChanged();
++   void NotifyBaseValueChanged();
+ 
  private:
     uint8_t m_value;
     int m_number;
 +   bool m_gated = false;
++   bool m_hasTestOverride = false;
++   uint8_t m_testOverride = 0;
++   bool m_notifyingBase = false;
  };
  
  }
 diff --git a/src/cab/out/Output.cpp b/src/cab/out/Output.cpp
-index f222f0c..bdd8bf0 100644
+index f222f0c..d774f25 100644
 --- a/src/cab/out/Output.cpp
 +++ b/src/cab/out/Output.cpp
-@@ -8,7 +8,7 @@ void Output::SetOutput(uint8_t value)
-    uint8_t oldValue = GetOutput();
+@@ -5,11 +5,11 @@ namespace DOF
+ 
+ void Output::SetOutput(uint8_t value)
+ {
+-   uint8_t oldValue = GetOutput();
++   uint8_t oldRaw = GetRawOutput();
     IOutput::SetOutput(value);
  
 -   if (oldValue != value)
-+   if (oldValue != GetOutput())
-       OnValueChanged();
+-      OnValueChanged();
++   if (oldRaw != value)
++      NotifyBaseValueChanged();
  }
  
+ }
 diff --git a/src/cab/out/OutputControllerCompleteBase.cpp b/src/cab/out/OutputControllerCompleteBase.cpp
-index 2b1478c..b7ed0e1 100644
+index 2b1478c..e38da32 100644
 --- a/src/cab/out/OutputControllerCompleteBase.cpp
 +++ b/src/cab/out/OutputControllerCompleteBase.cpp
 @@ -1,5 +1,7 @@
@@ -657,7 +741,19 @@ index 2b1478c..b7ed0e1 100644
  void OutputControllerCompleteBase::Update()
  {
     if (m_updateRequired)
-@@ -91,6 +195,11 @@ void OutputControllerCompleteBase::SetValues(int firstOutput, const uint8_t* val
+@@ -73,7 +177,11 @@ void OutputControllerCompleteBase::SetValues(int firstOutput, const uint8_t* val
+ 
+    int requiredSize = firstOutput + valueCount;
+    if (static_cast<int>(m_outputValues.size()) < requiredSize)
++   {
+       m_outputValues.resize(requiredSize, 0);
++      m_hasTestOverride.resize(m_outputValues.size(), 0);
++      m_testOverrideValues.resize(m_outputValues.size(), 0);
++   }
+ 
+    int maxCopyLength = static_cast<int>(m_outputValues.size()) - firstOutput;
+    int copyLength = std::min(valueCount, maxCopyLength);
+@@ -91,6 +199,11 @@ void OutputControllerCompleteBase::SetValues(int firstOutput, const uint8_t* val
  
  void OutputControllerCompleteBase::SetupOutputs()
  {
@@ -669,7 +765,100 @@ index 2b1478c..b7ed0e1 100644
     int numberOfOutputs = std::max(0, GetNumberOfConfiguredOutputs());
  
     if (!GetOutputs())
-@@ -269,15 +378,37 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -129,6 +242,8 @@ void OutputControllerCompleteBase::SetupOutputs()
+ 
+    if (static_cast<int>(m_outputValues.size()) != numberOfOutputs)
+       m_outputValues.resize(numberOfOutputs, 0);
++   m_hasTestOverride.assign(m_outputValues.size(), 0);
++   m_testOverrideValues.assign(m_outputValues.size(), 0);
+    for (int i = 1; i <= numberOfOutputs; ++i)
+    {
+       IOutput* output = outputList->FindByNumber(i);
+@@ -199,23 +314,78 @@ void OutputControllerCompleteBase::OnOutputValueChanged(IOutput* output)
+       return;
+ 
+    int outputNumber = output->GetNumber();
+-   uint8_t outputValue = output->GetOutput();
++   if (outputNumber <= 0)
++      return;
+ 
+-   if (outputNumber > 0 && outputNumber <= static_cast<int>(m_outputValues.size()))
++   std::lock_guard<std::mutex> lock(m_valueChangeMutex);
++   if (outputNumber > static_cast<int>(m_outputValues.size()))
++      return;
++
++   const size_t idx = static_cast<size_t>(outputNumber - 1);
++   if (m_hasTestOverride.size() < m_outputValues.size())
+    {
+-      std::lock_guard<std::mutex> lock(m_valueChangeMutex);
++      m_hasTestOverride.resize(m_outputValues.size(), 0);
++      m_testOverrideValues.resize(m_outputValues.size(), 0);
++   }
+ 
+-      if (m_outputValues[outputNumber - 1] != outputValue)
++   const bool gateOpen = !output->IsGated() || OutputGate::Instance().IsOpen();
++   const uint8_t prevEffective = m_hasTestOverride[idx] ? m_testOverrideValues[idx] : m_outputValues[idx];
++
++   if (output->IsNotifyingBase())
++   {
++      // Never stage a nonzero toy value into m_outputValues while the logical gate is closed (before Publish).
++      const uint8_t baseValue = gateOpen ? output->GetRawOutput() : 0;
++      m_outputValues[idx] = baseValue;
++      if (m_hasTestOverride[idx])
++         return;
++      if (prevEffective != baseValue)
+       {
+          if (m_inUseState == InUseState::Startup)
+             m_inUseState = InUseState::ValueChanged;
+ 
+-         m_outputValues[outputNumber - 1] = outputValue;
++         m_updateRequired = true;
++
++         UpdaterThreadSignal();
++      }
++      return;
++   }
++
++   if (output->HasTestOverride())
++   {
++      const uint8_t overrideValue = gateOpen ? output->GetTestOverride() : 0;
++      m_hasTestOverride[idx] = 1;
++      m_testOverrideValues[idx] = overrideValue;
++      if (gateOpen && output->GetRawOutput() != 0)
++         m_outputValues[idx] = output->GetRawOutput();
++      if (prevEffective != overrideValue || (gateOpen && m_inUseState == InUseState::Startup && overrideValue != 0))
++      {
++         if (gateOpen && m_inUseState == InUseState::Startup && overrideValue != 0)
++            m_inUseState = InUseState::ValueChanged;
+ 
+          m_updateRequired = true;
+ 
+          UpdaterThreadSignal();
+       }
++      return;
++   }
++
++   const bool wasOverridden = m_hasTestOverride[idx] != 0;
++   m_hasTestOverride[idx] = 0;
++   m_testOverrideValues[idx] = 0;
++   if (!wasOverridden)
++      m_outputValues[idx] = output->GetOutput();
++   else if (!gateOpen)
++      return;
++
++   const uint8_t newEffective = m_outputValues[idx];
++   if (prevEffective != newEffective)
++   {
++      if (m_inUseState == InUseState::Startup && newEffective != 0)
++         m_inUseState = InUseState::ValueChanged;
++
++      m_updateRequired = true;
++
++      UpdaterThreadSignal();
+    }
+ }
+ 
+@@ -269,15 +439,37 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
  {
     Log::Write(StringExtensions::Build("Updater thread started for {0} {1}", GetXmlElementName(), GetName()));
  
@@ -707,7 +896,7 @@ index 2b1478c..b7ed0e1 100644
           try
           {
              DisconnectFromController();
-@@ -285,6 +416,10 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -285,6 +477,10 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
           catch (...)
           {
           }
@@ -718,7 +907,7 @@ index 2b1478c..b7ed0e1 100644
           m_updaterThreadFinished = true;
           return;
        }
-@@ -295,13 +430,20 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -295,13 +491,26 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
        bool fullTransferRequired = true;
        while (m_keepUpdaterThreadAlive)
        {
@@ -730,6 +919,12 @@ index 2b1478c..b7ed0e1 100644
              std::lock_guard<std::mutex> lock(m_valueChangeMutex);
 +            gate = gateUnit->Observe();
              valuesToSend = m_outputValues;
++            const size_t n = std::min(valuesToSend.size(), m_hasTestOverride.size());
++            for (size_t i = 0; i < n; ++i)
++            {
++               if (m_hasTestOverride[i])
++                  valuesToSend[i] = m_testOverrideValues[i];
++            }
           }
 +         if (!gate.open)
 +            std::fill(valuesToSend.begin(), valuesToSend.end(), 0);
@@ -739,7 +934,7 @@ index 2b1478c..b7ed0e1 100644
           try
           {
              if (m_inUseState == InUseState::ValueChanged)
-@@ -312,14 +454,30 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -312,14 +521,30 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
                 m_inUseState = InUseState::Running;
              }
  
@@ -772,7 +967,7 @@ index 2b1478c..b7ed0e1 100644
           }
  
           if (!updateOK)
-@@ -345,7 +503,7 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -345,7 +570,7 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
              Log::Write("Reconnected to controller");
           }
  
@@ -781,7 +976,7 @@ index 2b1478c..b7ed0e1 100644
           {
              std::unique_lock<std::mutex> lock(m_conditionMutex);
              m_updateCondition.wait_for(lock, std::chrono::milliseconds(50), [this] { return !m_keepUpdaterThreadAlive || m_updateRequired; });
-@@ -353,18 +511,23 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -353,18 +578,23 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
           m_updateRequired = false;
        }
  
@@ -808,7 +1003,7 @@ index 2b1478c..b7ed0e1 100644
                    m_finishError = StringExtensions::Build("{0} {1} could not send its final update", GetXmlElementName(), GetName());
              }
           }
-@@ -390,20 +553,42 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
+@@ -390,20 +620,42 @@ void OutputControllerCompleteBase::UpdaterThreadDoIt()
        catch (...)
        {
        }
@@ -852,7 +1047,7 @@ index 2b1478c..b7ed0e1 100644
     try
     {
        UpdateOutputs(values);
-@@ -411,10 +596,19 @@ bool OutputControllerCompleteBase::Transfer(const std::vector<uint8_t>& values,
+@@ -411,10 +663,19 @@ bool OutputControllerCompleteBase::Transfer(const std::vector<uint8_t>& values,
     catch (...)
     {
        m_forceFullTransfer = false;
@@ -874,7 +1069,7 @@ index 2b1478c..b7ed0e1 100644
 +
  }
 diff --git a/src/cab/out/OutputControllerCompleteBase.h b/src/cab/out/OutputControllerCompleteBase.h
-index e625193..7c25aad 100644
+index e625193..00d00aa 100644
 --- a/src/cab/out/OutputControllerCompleteBase.h
 +++ b/src/cab/out/OutputControllerCompleteBase.h
 @@ -3,6 +3,7 @@
@@ -934,7 +1129,18 @@ index e625193..7c25aad 100644
  
  
     void InitUpdaterThread();
-@@ -76,9 +105,15 @@ private:
+@@ -58,6 +87,10 @@ protected:
+ 
+ 
+    std::vector<uint8_t> m_outputValues;
++   // VPE: direct port-test overrides (vpe_dof_test_output) applied when composing outgoing frames so bulk SetValues
++   // writes from LedStrip neither overwrite an active test level nor get lost when the override is released.
++   std::vector<uint8_t> m_hasTestOverride;
++   std::vector<uint8_t> m_testOverrideValues;
+    mutable std::mutex m_valueChangeMutex;
+    bool m_updateRequired;
+ 
+@@ -76,9 +109,15 @@ private:
     mutable std::mutex m_conditionMutex;
     bool m_keepUpdaterThreadAlive;
     std::atomic<bool> m_updaterThreadFinished { false };
@@ -5414,7 +5620,7 @@ index f257bbe..12fdfb2 100644
  
     const tinyxml2::XMLElement* intervalElement = element->FirstChildElement("MinCommandIntervalMs");
 diff --git a/src/cab/out/pspico/PinscapePico.cpp b/src/cab/out/pspico/PinscapePico.cpp
-index 8beea61..393e109 100644
+index ba243c2..41ca783 100644
 --- a/src/cab/out/pspico/PinscapePico.cpp
 +++ b/src/cab/out/pspico/PinscapePico.cpp
 @@ -1,4 +1,6 @@
@@ -5553,6 +5759,61 @@ index 8beea61..393e109 100644
        int result = hid_write(m_fp, buf, m_outputReportLength);
        if (result == static_cast<int>(m_outputReportLength))
           return true;
+diff --git a/src/cab/toys/ToyList.cpp b/src/cab/toys/ToyList.cpp
+index 90fecc6..e809f30 100644
+--- a/src/cab/toys/ToyList.cpp
++++ b/src/cab/toys/ToyList.cpp
+@@ -1,4 +1,6 @@
+ #include "ToyList.h"
++#include "IAnalogAlphaToy.h"
++#include "IRGBAToy.h"
+ #include "IToyUpdatable.h"
+ #include "../Cabinet.h"
+ #include "../../Log.h"
+@@ -98,6 +100,21 @@ void ToyList::UpdateToys()
+    {
+       if (toy != nullptr)
+       {
++         // VPE: in a diagnostic session without a table, cabinet toys with no layers set (by vpe_dof_test_toy /
++         // vpe_dof_test_pixels) stay idle instead of writing their curve's zero-input value to unrelated outputs.
++         if (m_skipEmptyLayerToys)
++         {
++            if (auto* analog = dynamic_cast<IAnalogAlphaToy*>(toy))
++            {
++               if (analog->GetLayers().GetLayerCount() == 0)
++                  continue;
++            }
++            else if (auto* rgba = dynamic_cast<IRGBAToy*>(toy))
++            {
++               if (rgba->GetLayers().GetLayerCount() == 0)
++                  continue;
++            }
++         }
+          IToyUpdatable* updatableToy = dynamic_cast<IToyUpdatable*>(toy);
+          if (updatableToy != nullptr)
+          {
+diff --git a/src/cab/toys/ToyList.h b/src/cab/toys/ToyList.h
+index 48c9489..5765cbb 100644
+--- a/src/cab/toys/ToyList.h
++++ b/src/cab/toys/ToyList.h
+@@ -22,6 +22,7 @@ public:
+    void Finish();
+    void UpdateToys();
+    void UpdateOutputs();
++   void SetSkipEmptyLayerToys(bool skip) { m_skipEmptyLayerToys = skip; }
+    IToy* FindByName(const std::string& name) const;
+    void AddToy(IToy* toy);
+    bool RemoveToy(IToy* toy, bool deleteToy = true);
+@@ -30,6 +31,9 @@ public:
+ 
+    void WriteXml();
+    void ReadXml();
++
++private:
++   bool m_skipEmptyLayerToys = false;
+ };
+ 
+ }
 diff --git a/src/fx/matrixfx/bitmapshapes/ShapeDefinitions.cpp b/src/fx/matrixfx/bitmapshapes/ShapeDefinitions.cpp
 index 303936f..afd013f 100644
 --- a/src/fx/matrixfx/bitmapshapes/ShapeDefinitions.cpp

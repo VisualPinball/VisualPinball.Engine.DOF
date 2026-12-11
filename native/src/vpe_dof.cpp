@@ -464,8 +464,15 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_init(vpe_dof* dof, const char* table_fi
 			}
 			// Before the table config makes its toys from the cabinet's outputs, and only once the cabinet is set up.
 			const auto maps = dof->outputMaps;
-			dof->pinball->SetCabinetReady([maps](DOF::Cabinet* cabinet) { ApplyOutputMaps(maps, cabinet); });
 			dof->hasTable = (table_file && *table_file) || (rom_name && *rom_name);
+			const bool hasTable = dof->hasTable;
+			dof->pinball->SetCabinetReady([maps, hasTable](DOF::Cabinet* cabinet) {
+				ApplyOutputMaps(maps, cabinet);
+				// Without a table (hardware test session), leave cabinet toys idle unless a toy test lights them:
+				// otherwise a toy with an inverted or nonzero-idle curve would drive unrelated outputs when the gate opens.
+				if (!hasTable && cabinet && cabinet->GetToys())
+					cabinet->GetToys()->SetSkipEmptyLayerToys(true);
+			});
 			dof->pinball->Setup(globalConfig, table_file ? table_file : "", rom_name ? rom_name : "");
 			dof->pinball->Init();
 			dof->state = State::Running;
@@ -752,8 +759,12 @@ VPE_DOF_API int32_t VPE_DOF_CALL vpe_dof_test_output(vpe_dof* dof, int32_t devic
 		}
 		if (!output)
 			return VPE_DOF_INVALID_ARGUMENT;
-		uint8_t v = static_cast<uint8_t>(std::clamp<int32_t>(value, 0, 255));
-		return dof->pinball->Post([output, v]() { output->SetOutput(v); }) ? VPE_DOF_OK : VPE_DOF_INVALID_STATE;
+		return dof->pinball->Post([output, value]() {
+			if (value < 0)
+				output->ClearTestOverride();
+			else
+				output->SetTestOverride(static_cast<uint8_t>(std::min<int32_t>(value, 255)));
+		}) ? VPE_DOF_OK : VPE_DOF_INVALID_STATE;
 	}
 	catch (...)
 	{

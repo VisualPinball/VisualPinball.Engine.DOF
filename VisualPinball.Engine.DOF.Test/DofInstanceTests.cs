@@ -171,7 +171,7 @@ namespace VisualPinball.Engine.DOF.Test
 		[Test]
 		public void ReportsAbiAndLibdofVersion()
 		{
-			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(10));
+			Assert.That(DofLibrary.NativeAbiVersion, Is.EqualTo(11));
 			Assert.That(DofLibrary.LibdofVersion, Does.Match(@"^\d+\.\d+\.\d+"));
 		}
 
@@ -471,6 +471,119 @@ namespace VisualPinball.Engine.DOF.Test
 			Assert.That(dof.TestOutput(1, 7, 255), Is.EqualTo(DofStatus.Ok));
 			ExpectFrameAfter(unit.Universe, closing + 1, "a frame after the port test");
 			Assert.That(FramesBetween(unit.Universe, closing).All(f => f[6] == 0 && f[5] == 0), Is.True, "port test is gated");
+			dof.Finish();
+		}
+
+		[Test]
+		public void PortTestSurvivesCabinetToysSharingTheSameOutputs()
+		{
+			var unit = Unit("ArtNetA");
+			// CabLamp shares port 1 (Linear), CabRgb shares ports 2..4 (InvertedLinear: idle maps to 255),
+			// and OtherLamp drives unrelated port 5 (InvertedLinear: idle maps to 255).
+			var toys = $"    <AnalogAlphaToy><Name>CabLamp</Name><OutputName>{unit.Name}.01</OutputName></AnalogAlphaToy>\n"
+				+ $"    <RGBAToy><Name>CabRgb</Name><OutputNameRed>{unit.Name}.02</OutputNameRed><OutputNameGreen>{unit.Name}.03</OutputNameGreen><OutputNameBlue>{unit.Name}.04</OutputNameBlue><FadingCurveName>InvertedLinear</FadingCurveName></RGBAToy>\n"
+				+ $"    <AnalogAlphaToy><Name>OtherLamp</Name><OutputName>{unit.Name}.05</OutputName><FadingCurveName>InvertedLinear</FadingCurveName></AnalogAlphaToy>";
+			using var config = new TestConfig().GlobalConfig().Cabinet(8, null, toys, unit);
+			using var dof = DofInstance.Create(config.Root);
+			// as DofHardware.Pulse / Light run DOF: dark, without connect tests and without a table
+			dof.SetOutputGate(false);
+			dof.SetConnectTests(false);
+			dof.Init(null, null);
+			var described = dof.Describe();
+			Assert.That(described.Toys.Select(t => (t.Type, t.Name)), Does.Contain(("AnalogAlphaToy", "CabLamp"))
+				.And.Contain(("RGBAToy", "CabRgb")).And.Contain(("AnalogAlphaToy", "OtherLamp")));
+			WaitSettled(dof, dof.SetOutputGate(false));
+
+			// Single-port pulse: port 1 lights at 255 while unrelated inverted-curve toys stay at 0.
+			Assert.That(dof.TestOutput(1, 1, 255), Is.EqualTo(DofStatus.Ok));
+			var beforePulse = _capture.Mark(unit.Universe);
+			Assert.That(WaitSettled(dof, dof.SetOutputGate(true)).Written, Is.GreaterThanOrEqualTo(1));
+			var pulsed = ExpectIndex(unit.Universe, f => f[0] == 255, "direct port pulse survives idle cabinet toy", beforePulse);
+			Assert.That(_capture.Frames(unit.Universe)[pulsed].Skip(1).Take(4).All(v => v == 0), Is.True, "unselected channels including inverted-curve cabinet toys stay dark");
+
+			// Color test: explicit 0 on port 3 holds 0 even alongside ports 2 and 4 on an inverted-curve RGBAToy.
+			WaitSettled(dof, dof.SetOutputGate(false));
+			ExpectIndex(unit.Universe, f => f[0] == 0, "dark once the gate closed", pulsed + 1);
+			Assert.That(dof.TestOutput(1, 1, 0), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 2, 255), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 3, 0), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 4, 128), Is.EqualTo(DofStatus.Ok));
+			var beforeColor = _capture.Mark(unit.Universe);
+			Assert.That(WaitSettled(dof, dof.SetOutputGate(true)).Written, Is.GreaterThanOrEqualTo(1));
+			var colored = ExpectIndex(unit.Universe, f => f[0] == 0 && f[1] == 255 && f[2] == 0 && f[3] == 128 && f[4] == 0,
+				"color test holds explicit zero and leaves unrelated channels dark", beforeColor);
+
+			WaitSettled(dof, dof.SetOutputGate(false));
+			ExpectIndex(unit.Universe, f => f.Take(5).All(v => v == 0), "dark after color test", colored + 1);
+			Assert.That(dof.TestOutput(1, 2, 0), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 4, 0), Is.EqualTo(DofStatus.Ok));
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var afterClear = _capture.Mark(unit.Universe);
+			ExpectFrameAfter(unit.Universe, afterClear, "a frame after clearing the port test");
+			Assert.That(FramesBetween(unit.Universe, afterClear).All(f => f.Take(5).All(v => v == 0)), Is.True, "cleared ports stay dark");
+			dof.Finish();
+		}
+
+		[Test]
+		public void PortTestHoldsExplicitZeroAgainstActiveToyUntilReleased()
+		{
+			// Even when an inverted-curve toy is actively updating (a table session, where idle maps to 255),
+			// TestOutput(..., 0) holds the channel at 0 and a negative value releases it back to the toy.
+			var unit = Unit("ArtNetA");
+			var toys = $"    <RGBAToy><Name>CabRgb</Name><OutputNameRed>{unit.Name}.02</OutputNameRed><OutputNameGreen>{unit.Name}.03</OutputNameGreen><OutputNameBlue>{unit.Name}.04</OutputNameBlue><FadingCurveName>InvertedLinear</FadingCurveName></RGBAToy>";
+			using var config = new TestConfig().GlobalConfig().Cabinet(8, null, toys, unit).Ini(1, "vpetest,S1");
+			using var dof = Start(config);
+			// Trigger an update so the inverted-curve toy drives its idle channels to 255.
+			dof.Data('S', 1, 1);
+			var active = ExpectIndex(unit.Universe, f => f[0] == 255 && f[1] == 255 && f[2] == 255 && f[3] == 255, "inverted toy active at 255");
+
+			Assert.That(dof.TestOutput(1, 2, 200), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 3, 0), Is.EqualTo(DofStatus.Ok));
+			var held = ExpectIndex(unit.Universe, f => f[1] == 200 && f[2] == 0 && f[3] == 255, "explicit zero holds against active inverted toy", active + 1);
+
+			Assert.That(dof.TestOutput(1, 3, -1), Is.EqualTo(DofStatus.Ok));
+			var restored = ExpectIndex(unit.Universe, f => f[1] == 200 && f[2] == 255 && f[3] == 255, "negative value releases override back to toy", held + 1);
+
+			// Close gate while toy holds port 4 at 255, set override of 100 while closed, reopen, then release: port 4 restores 255.
+			WaitSettled(dof, dof.SetOutputGate(false));
+			var closed = ExpectIndex(unit.Universe, f => f[3] == 0, "closed", restored + 1);
+			Assert.That(dof.TestOutput(1, 4, 100), Is.EqualTo(DofStatus.Ok));
+			WaitSettled(dof, dof.SetOutputGate(true));
+			var reopened = ExpectIndex(unit.Universe, f => f[3] == 100, "reopened with override set while closed", closed + 1);
+			Assert.That(dof.TestOutput(1, 4, -1), Is.EqualTo(DofStatus.Ok));
+			ExpectIndex(unit.Universe, f => f[3] == 255, "releasing override after gate cycle restores live toy value", reopened + 1);
+			dof.Finish();
+		}
+
+		[Test]
+		public void PortTestOverrideSurvivesActiveLedStripSetValuesAndRestoresOnRelease()
+		{
+			// LedStrip writes directly through SetValues, bypassing IOutput: a held port-test level (including 0) must
+			// survive subsequent TestPixels updates on the same channels, and releasing with -1 must restore the strip's latest value.
+			var unit = Unit("ArtNetA");
+			using var config = new TestConfig().GlobalConfig()
+				.Cabinet(8, null, TestConfig.LedStrip("Strip1", unit, 2, 1), unit);
+			using var dof = DofInstance.Create(config.Root);
+			dof.SetOutputGate(false);
+			dof.SetConnectTests(false);
+			dof.Init(null, null);
+			WaitSettled(dof, dof.SetOutputGate(true));
+
+			Assert.That(dof.TestPixels("Strip1", new byte[] { 100, 110, 120, 130, 140, 150 }), Is.EqualTo(DofStatus.Ok));
+			var lit = ExpectIndex(unit.Universe, f => f[0] == 100 && f[1] == 110 && f[2] == 120, "strip pixel 0 lit");
+
+			// Hold channel 1 at 0 and channel 2 at 200, then update the strip with new colours.
+			Assert.That(dof.TestOutput(1, 1, 0), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 2, 200), Is.EqualTo(DofStatus.Ok));
+			var held = ExpectIndex(unit.Universe, f => f[0] == 0 && f[1] == 200 && f[2] == 120, "override holds 0 and 200 over strip", lit + 1);
+
+			Assert.That(dof.TestPixels("Strip1", new byte[] { 50, 60, 70, 80, 90, 95 }), Is.EqualTo(DofStatus.Ok));
+			var updated = ExpectIndex(unit.Universe, f => f[0] == 0 && f[1] == 200 && f[2] == 70, "strip update does not overwrite held overrides", held + 1);
+
+			// Releasing the overrides restores the latest strip values (50, 60) rather than stale or zero values.
+			Assert.That(dof.TestOutput(1, 1, -1), Is.EqualTo(DofStatus.Ok));
+			Assert.That(dof.TestOutput(1, 2, -1), Is.EqualTo(DofStatus.Ok));
+			ExpectIndex(unit.Universe, f => f[0] == 50 && f[1] == 60 && f[2] == 70, "releasing overrides restores latest strip values", updated + 1);
 			dof.Finish();
 		}
 
