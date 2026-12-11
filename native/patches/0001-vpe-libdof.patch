@@ -826,9 +826,9 @@ index 2b1478c..e38da32 100644
 +      m_testOverrideValues[idx] = overrideValue;
 +      if (gateOpen && output->GetRawOutput() != 0)
 +         m_outputValues[idx] = output->GetRawOutput();
-+      if (prevEffective != overrideValue || (gateOpen && m_inUseState == InUseState::Startup && overrideValue != 0))
++      if (prevEffective != overrideValue || (gateOpen && m_inUseState == InUseState::Startup))
 +      {
-+         if (gateOpen && m_inUseState == InUseState::Startup && overrideValue != 0)
++         if (gateOpen && m_inUseState == InUseState::Startup)
 +            m_inUseState = InUseState::ValueChanged;
  
           m_updateRequired = true;

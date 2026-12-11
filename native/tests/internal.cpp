@@ -2073,6 +2073,60 @@ void ClosingDoesNotLeakToyRenderedBeforePublish()
 	controller.Finish();
 }
 
+// An explicit zero override on an unused (Startup) controller in an open session must activate it and transfer 0,
+// while preserving closed-gate zeroing when the logical gate is closed.
+void ZeroTestOverrideActivatesStartupController()
+{
+	OutputGate& gate = OutputGate::BeginSession();
+	int64_t open = Change(gate, true);
+	ScriptedController controller;
+	controller.SetName("scripted");
+	controller.Init(nullptr);
+	OutputGate::Counts counts;
+	CHECK(WaitFor([&]() { return gate.GetState(open, counts) == OutputGate::Status::Applied && counts.untouched == 1 && counts.confirmed == 0; }),
+		"a startup controller starts untouched");
+	CHECK(controller.Written().empty(), "nothing was written while untouched");
+
+	IOutput* first = controller.GetOutputs()->FindByNumber(1);
+	CHECK(first != nullptr, "scripted controller has output 1");
+	first->SetTestOverride(0);
+	CHECK(WaitFor([&]() {
+		return controller.HasWritten("0=0") && gate.GetState(open, counts) == OutputGate::Status::Applied && counts.confirmed == 1 && counts.untouched == 0;
+	}),
+		"an explicit zero override activates a startup controller and transfers zero");
+
+	first->SetOutput(200);
+	controller.Update();
+	std::this_thread::sleep_for(std::chrono::milliseconds(80));
+	CHECK(!controller.HasWritten("0=200"), "toy value is held back while zero override is active");
+	first->ClearTestOverride();
+	CHECK(WaitFor([&]() { return controller.HasWritten("0=200"); }), "clearing the zero override delivers the toy value");
+	controller.Finish();
+
+	// Closed gate: an override set after Apply(false) and before Publish must not activate or leak into an open frame.
+	OutputGate& closedGate = OutputGate::BeginSession();
+	int64_t initialOpen = Change(closedGate, true);
+	ScriptedController idle;
+	idle.SetName("idle");
+	idle.Init(nullptr);
+	CHECK(WaitFor([&]() { return closedGate.GetState(initialOpen, counts) == OutputGate::Status::Applied && counts.untouched == 1; }),
+		"second startup controller starts untouched");
+	IOutput* out1 = idle.GetOutputs()->FindByNumber(1);
+	CHECK(out1 != nullptr, "idle controller has output 1");
+	int64_t closing = closedGate.Request(false);
+	closedGate.Apply(false);
+	out1->SetTestOverride(255);
+	idle.Update();
+	std::this_thread::sleep_for(std::chrono::milliseconds(80));
+	CHECK(idle.Written().empty(), "override after Apply(false) before Publish does not activate or leak into an open frame");
+	closedGate.Publish(closing);
+	idle.Update();
+	CHECK(WaitFor([&]() { return closedGate.GetState(closing, counts) == OutputGate::Status::Applied && counts.confirmed == 1; }),
+		"closing settles once published");
+	CHECK(!idle.HasWritten("0=255"), "no leaked 255 during or after closing");
+	idle.Finish();
+}
+
 }
 
 // Ends the run with a failure if it is not over in time: a test that deadlocks, such as a thread that never returns to its
@@ -2139,6 +2193,7 @@ int main()
 	CabinetCheckRunsBesideSessions();
 	EndedSessionsAreFreed();
 	ClosingDoesNotLeakToyRenderedBeforePublish();
+	ZeroTestOverrideActivatesStartupController();
 	if (failures)
 	{
 		std::fprintf(stderr, "%d check(s) failed\n", failures);
