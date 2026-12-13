@@ -1352,6 +1352,35 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 			Assert.That(DofPluginFactory.GameOutputsOf(new VisualPinball.Unity.MappingConfig()), Is.Empty);
 		}
 
+		[Test]
+		public void CountsAMappingTheTableNamesByTheNumberTheEngineDrivesItBy()
+		{
+			var mappings = new VisualPinball.Unity.MappingConfig {
+				Coils = new List<VisualPinball.Unity.CoilMapping> {
+					new VisualPinball.Unity.CoilMapping { Id = "7", Description = "Knocker" },
+					new VisualPinball.Unity.CoilMapping { Id = "c_flipper_lower_right", Description = "Lower Right Flipper" },
+					new VisualPinball.Unity.CoilMapping { Id = "c_unknown", Description = "Not driven by a number" },
+				},
+				Switches = new List<VisualPinball.Unity.SwitchMapping> {
+					new VisualPinball.Unity.SwitchMapping { Id = "46", Description = "Top Right Standup Target" },
+					new VisualPinball.Unity.SwitchMapping { Id = "s_self_test", Description = "Self test" },
+				},
+			};
+			MappingNumberLookup numbers = (PluginGameOutputKind kind, string id, out int number) => {
+				number = kind == PluginGameOutputKind.Coil && id == "c_flipper_lower_right" ? 46
+					: kind == PluginGameOutputKind.Switch && id == "s_self_test" ? -7 : 0;
+				return number != 0;
+			};
+			var outputs = DofPluginFactory.GameOutputsOf(mappings, numbers);
+			Assert.That(outputs.Select(o => (o.Trigger, o.Label)), Is.EqualTo(new[] {
+				("S7", "Knocker"), ("S46", "Lower Right Flipper"), ("W-7", "Self test"), ("W46", "Top Right Standup Target"),
+			}));
+			// the configuration's flipper trigger is then the table's, not one it doesn't have
+			Assert.That(DofPluginFactory.WithConfigured(outputs, new[] { "S46" }).Single(o => o.Trigger == "S46").Present, Is.True);
+			Assert.That(DofPluginFactory.WithConfigured(DofPluginFactory.GameOutputsOf(mappings), new[] { "S46" })
+				.Single(o => o.Trigger == "S46").Present, Is.False, "without the engine's numbers it is missing");
+		}
+
 		[UnityTest]
 		public IEnumerator FiresAToyWithWhatTheUserChoseForTheGame()
 		{
