@@ -860,12 +860,21 @@ namespace VisualPinball.Engine.DOF.Player
 			if (!map.TriggersEditable) {
 				return map;
 			}
-			// a table's mappings name what a gamelogic engine numbers as the configuration does: those with a number
+			// a table's mappings name what a gamelogic engine numbers as the configuration does: by their numbers, or by names the
+			// engine drives by a number
 			IReadOnlyList<PluginGameOutput> named = Array.Empty<PluginGameOutput>();
 			var path = request?.Package?.Path;
 			if (!string.IsNullOrEmpty(path)) {
 				try {
-					named = GameOutputsOf(await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false));
+					var mappings = await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false);
+					MappingNumberLookup numbers = null;
+					try {
+						numbers = await PackagedGameInformation.ReadMappingNumbersAsync(path, cancellation).ConfigureAwait(false);
+					} catch (Exception e) when (!(e is OperationCanceledException)) {
+						// the numbered mappings still count
+						Logger.Warn(e, "[DOF] The numbers the engine of " + path + " drives its named mappings by could not be read.");
+					}
+					named = GameOutputsOf(mappings, numbers);
 				} catch (Exception e) when (!(e is OperationCanceledException)) {
 					Logger.Warn(e, "[DOF] The switches, coils and lamps of " + path + " could not be read.");
 				}
@@ -1014,14 +1023,18 @@ namespace VisualPinball.Engine.DOF.Player
 
 		/// <summary>
 		/// What of a game can fire a toy, from the table's mappings of a game numbered as the configuration does: its solenoids, flashers on solenoids,
-		/// lamps, GI strings and switches, by number, each with the first name the table gives it.
+		/// lamps, GI strings and switches, by number, each with the first name the table gives it. A mapping the table names
+		/// instead of numbering it counts by the number the game's engine drives it by (<paramref name="numbers"/>), such as
+		/// the flipper coils older PinMAME tables name <c>c_flipper_lower_right</c>.
 		/// </summary>
-		internal static IReadOnlyList<PluginGameOutput> GameOutputsOf(MappingConfig mappings)
+		internal static IReadOnlyList<PluginGameOutput> GameOutputsOf(MappingConfig mappings, MappingNumberLookup numbers = null)
 		{
 			var outputs = new List<(char Letter, int Number, string Label)>();
 			void Add(char letter, string id, string description)
 			{
-				if (int.TryParse(id?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number)) {
+				// signed, as the trigger syntax reads them: PinMAME numbers some cabinet switches below zero
+				if (int.TryParse(id?.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number)
+					|| id != null && numbers != null && numbers(KindOf(letter.ToString()), id, out number)) {
 					outputs.Add((letter, number, description?.Trim() ?? ""));
 				}
 			}
