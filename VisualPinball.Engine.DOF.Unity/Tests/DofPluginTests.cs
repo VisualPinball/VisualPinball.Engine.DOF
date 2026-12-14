@@ -1381,6 +1381,58 @@ namespace VisualPinball.Engine.DOF.Unity.Tests
 				.Single(o => o.Trigger == "S46").Present, Is.False, "without the engine's numbers it is missing");
 		}
 
+		[Test]
+		public void KeepsTheNumberedMappingsWhenTheEngineNumbersCannotBeRead()
+		{
+			var mappings = new VisualPinball.Unity.MappingConfig {
+				Coils = new List<VisualPinball.Unity.CoilMapping> {
+					new VisualPinball.Unity.CoilMapping { Id = "7", Description = "Knocker" },
+					new VisualPinball.Unity.CoilMapping { Id = "c_flipper_lower_right", Description = "Lower Right Flipper" },
+				},
+				Switches = new List<VisualPinball.Unity.SwitchMapping> {
+					new VisualPinball.Unity.SwitchMapping { Id = "46", Description = "Top Right Standup Target" },
+				},
+			};
+			var warnings = new List<(Exception, string)>();
+			var outputs = DofPluginFactory.ReadGameOutputsAsync("table.vpe", (path, _) => Task.FromResult(mappings),
+				(path, _) => Task.FromException<MappingNumberLookup>(new InvalidDataException("broken engine data")),
+				(e, message) => warnings.Add((e, message)), CancellationToken.None).GetAwaiter().GetResult();
+
+			Assert.That(outputs.Select(o => (o.Trigger, o.Label)), Is.EqualTo(new[] { ("S7", "Knocker"), ("W46", "Top Right Standup Target") }));
+			Assert.That(warnings.Select(w => (w.Item1.Message, w.Item2)), Is.EqualTo(new[] {
+				("broken engine data", "[DOF] The numbers the engine of table.vpe drives its named mappings by could not be read."),
+			}));
+		}
+
+		[Test]
+		public void ListsNothingFromAPackageWhoseMappingsCannotBeRead()
+		{
+			var warnings = new List<(Exception, string)>();
+			var numbersRead = false;
+			var outputs = DofPluginFactory.ReadGameOutputsAsync("table.vpe",
+				(path, _) => Task.FromException<VisualPinball.Unity.MappingConfig>(new IOException("unreadable")),
+				(path, _) => { numbersRead = true; return Task.FromResult<MappingNumberLookup>(null); },
+				(e, message) => warnings.Add((e, message)), CancellationToken.None).GetAwaiter().GetResult();
+
+			Assert.That(outputs, Is.Empty);
+			Assert.That(numbersRead, Is.False);
+			Assert.That(warnings.Select(w => (w.Item1.Message, w.Item2)), Is.EqualTo(new[] {
+				("unreadable", "[DOF] The switches, coils and lamps of table.vpe could not be read."),
+			}));
+		}
+
+		[Test]
+		public void PassesOnCancellingWhileReadingTheEngineNumbers()
+		{
+			var warnings = new List<(Exception, string)>();
+			// a cancelled read ends as a cancelled task, whose exception derives from OperationCanceledException
+			Assert.Catch<OperationCanceledException>(() => DofPluginFactory.ReadGameOutputsAsync("table.vpe",
+				(path, _) => Task.FromResult(new VisualPinball.Unity.MappingConfig()),
+				(path, _) => Task.FromException<MappingNumberLookup>(new OperationCanceledException()),
+				(e, message) => warnings.Add((e, message)), CancellationToken.None).GetAwaiter().GetResult());
+			Assert.That(warnings, Is.Empty);
+		}
+
 		[UnityTest]
 		public IEnumerator FiresAToyWithWhatTheUserChoseForTheGame()
 		{
