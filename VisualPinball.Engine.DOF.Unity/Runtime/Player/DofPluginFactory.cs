@@ -860,27 +860,39 @@ namespace VisualPinball.Engine.DOF.Player
 			if (!map.TriggersEditable) {
 				return map;
 			}
-			// a table's mappings name what a gamelogic engine numbers as the configuration does: by their numbers, or by names the
-			// engine drives by a number
-			IReadOnlyList<PluginGameOutput> named = Array.Empty<PluginGameOutput>();
-			var path = request?.Package?.Path;
-			if (!string.IsNullOrEmpty(path)) {
-				try {
-					var mappings = await PackagedGameInformation.ReadMappingsAsync(path, cancellation).ConfigureAwait(false);
-					MappingNumberLookup numbers = null;
-					try {
-						numbers = await PackagedGameInformation.ReadMappingNumbersAsync(path, cancellation).ConfigureAwait(false);
-					} catch (Exception e) when (!(e is OperationCanceledException)) {
-						// the numbered mappings still count
-						Logger.Warn(e, "[DOF] The numbers the engine of " + path + " drives its named mappings by could not be read.");
-					}
-					named = GameOutputsOf(mappings, numbers);
-				} catch (Exception e) when (!(e is OperationCanceledException)) {
-					Logger.Warn(e, "[DOF] The switches, coils and lamps of " + path + " could not be read.");
-				}
-			}
+			var named = await ReadGameOutputsAsync(request?.Package?.Path, PackagedGameInformation.ReadMappingsAsync,
+				PackagedGameInformation.ReadMappingNumbersAsync, (e, message) => Logger.Warn(e, message), cancellation).ConfigureAwait(false);
 			map.GameOutputs = WithConfigured(named, configured);
 			return map;
+		}
+
+		/// <summary>
+		/// The game's outputs a table package names, read with <paramref name="readMappings"/> and <paramref name="readNumbers"/>.
+		/// A table's mappings name what a gamelogic engine numbers as the configuration does: by their numbers, or by names the
+		/// engine drives by a number. When those numbers can't be read the numbered mappings still count, and when the mappings
+		/// can't be read there are none; both are told to <paramref name="warn"/>. Cancelling is not caught.
+		/// </summary>
+		internal static async Task<IReadOnlyList<PluginGameOutput>> ReadGameOutputsAsync(string path,
+			Func<string, CancellationToken, Task<MappingConfig>> readMappings, Func<string, CancellationToken, Task<MappingNumberLookup>> readNumbers,
+			Action<Exception, string> warn, CancellationToken cancellation)
+		{
+			if (string.IsNullOrEmpty(path)) {
+				return Array.Empty<PluginGameOutput>();
+			}
+			MappingConfig mappings;
+			try {
+				mappings = await readMappings(path, cancellation).ConfigureAwait(false);
+			} catch (Exception e) when (!(e is OperationCanceledException)) {
+				warn(e, "[DOF] The switches, coils and lamps of " + path + " could not be read.");
+				return Array.Empty<PluginGameOutput>();
+			}
+			MappingNumberLookup numbers = null;
+			try {
+				numbers = await readNumbers(path, cancellation).ConfigureAwait(false);
+			} catch (Exception e) when (!(e is OperationCanceledException)) {
+				warn(e, "[DOF] The numbers the engine of " + path + " drives its named mappings by could not be read.");
+			}
+			return GameOutputsOf(mappings, numbers);
 		}
 
 		/// <summary>
